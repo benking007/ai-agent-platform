@@ -1,35 +1,35 @@
 #!/usr/bin/env python3
-"""Nine technical indicator groups; standard library only, no task/DB snapshot.
+"""技术指标快照。量化列读 equity_tech_indicator，不在脚本里重算。
 
-See docs/tech-snapshot.md for seeds, warm-up, boundary and volume conventions.
+现价读 rt_k / rt_etf_k / rt_hk_k 的 close、pre_close。stale 或出现在
+missing_codes 时，退回对应日线最新一行。美股没有实时表，只读 us_daily。
+盘中 price_vs_ma20、boll_pos、boll_break 用实时 close 对比表里的均线和布林。
+当天除权时现价未复权，不覆盖这三列。
 """
 
 from __future__ import annotations
 
 import argparse
-import copy
-import json
-import math
-import os
-import re
 import sys
-import time
-from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
-from itertools import pairwise
-from statistics import fmean, pstdev
-from urllib.parse import urlencode
-from urllib.request import urlopen
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from _common import (
+_APP = Path(__file__).resolve().parents[2] / "app"
+if str(_APP) not in sys.path:
+    sys.path.insert(0, str(_APP))
+
+from _common import (  # noqa: E402
     add_common_args,
     emit,
     is_listed_fund,
     load_params,
     normalize_security,
 )
+from open_financedb import OpenFinanceDbClient, OpenFinanceDbError  # noqa: E402
 
+SHANGHAI = ZoneInfo("Asia/Shanghai")
 FIELDS = [
     "last",
     "prev_close",
@@ -71,417 +71,326 @@ FIELDS = [
     "as_of",
     "adj",
 ]
+TECH_FIELDS = [
+    "vol",
+    "vol_ma5",
+    "vol_ratio_5d",
+    "vol_state",
+    "ma5",
+    "ma10",
+    "ma20",
+    "ma60",
+    "ma_align",
+    "price_vs_ma20",
+    "ma5_cross_ma20",
+    "macd_dif",
+    "macd_dea",
+    "macd_hist",
+    "macd_cross",
+    "kdj_k",
+    "kdj_d",
+    "kdj_j",
+    "kdj_cross",
+    "rsi6",
+    "rsi14",
+    "boll_upper",
+    "boll_mid",
+    "boll_lower",
+    "boll_pos",
+    "boll_break",
+]
 BASIC_FIELDS = ["turnover_rate", "volume_ratio", "pe_ttm", "pe", "pb", "total_mv"]
 
 
-def number(value):
-    try:
-        result = float(value)
-        return result if math.isfinite(result) else None
-    except (ValueError, TypeError, OverflowError):
+def _given(value):
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str) and not value.strip():
+        return False
+    return True
+
+
+def _decimal(value):
+    if not _given(value):
         return None
-
-
-_QUOTE_PATHS = ("/api/v1/realtime/quotes", "/api/v1/web/quote")
-_QUOTE_ATTEMPTS = 2
-_QUOTE_BACKOFF_SECONDS = 0.2
-_QUOTE_CACHE = {}
-
-
-def _is_quote_path(path):
-    text = str(path or "")
-    return text in _QUOTE_PATHS or text.endswith("/realtime/quotes") or text.endswith(
-        "/web/quote"
-    )
-
-
-def _quote_cache_key(path, params):
-    items = tuple(
-        sorted((str(key), str(value)) for key, value in dict(params or {}).items())
-    )
-    return (str(path or ""), items)
-
-
-def fetch_json(path, params):
-    base = (
-        os.environ.get("MYFUND_FIN_DATA_BASE")
-        or os.environ.get("FIN_DATA_BASE_URL")
-        or "http://127.0.0.1:8000"
-    )
-    quote = _is_quote_path(path)
-    attempts = _QUOTE_ATTEMPTS if quote else 1
-    url = f"{base.rstrip('/')}{path}?{urlencode(params)}"
-    for attempt in range(1, attempts + 1):
-        try:
-            with urlopen(url, timeout=8) as res:
-                payload = json.load(res)
-            if isinstance(payload, dict) and (
-                payload.get("ok") is False or payload.get("success") is False
-            ):
-                payload = {}
-            if payload:
-                if quote:
-                    _QUOTE_CACHE[_quote_cache_key(path, params)] = copy.deepcopy(payload)
-                return payload
-            break
-        except (OSError, ValueError) as exc:
-            # No URLs, credentials or response bodies on stdout/stderr.
-            print(
-                f"tech_snapshot: {path} unavailable ({type(exc).__name__})",
-                file=sys.stderr,
-            )
-            if attempt < attempts:
-                print(
-                    f"tech_snapshot: {path} retry {attempt}/{attempts - 1}",
-                    file=sys.stderr,
-                )
-                time.sleep(_QUOTE_BACKOFF_SECONDS)
-                continue
-            break
-    if quote:
-        cached = _QUOTE_CACHE.get(_quote_cache_key(path, params))
-        if cached:
-            print(
-                f"tech_snapshot: {path} degraded to last good quote cache",
-                file=sys.stderr,
-            )
-            return copy.deepcopy(cached)
-    return {}
-
-
-def rows(payload):
-    if isinstance(payload, dict):
-        payload = payload.get("items", payload.get("data", []))
-    return (
-        [row for row in payload if isinstance(row, dict)]
-        if isinstance(payload, list)
-        else []
-    )
-
-
-def day(row):
-    return str(row.get("trade_date") or row.get("date") or "").replace("-", "")[:8]
-
-
-def ordered(payload):
-    # De-duplicate dates; never count one trading day twice toward a window.
-    by_date = {
-        day(row): row for row in rows(payload) if re.fullmatch(r"\d{8}", day(row))
-    }
-    return [by_date[key] for key in sorted(by_date)]
-
-
-def codes(symbol, market=None):
-    code, market = normalize_security(symbol, market)
-    if market == "US":
-        return code, code
-    body, exchange = code.split(".")
-    return code, str(int(body)) if market == "HK" else exchange.lower() + body
-
-
-def iso_time(value, market):
-    zone = ZoneInfo("America/New_York" if market == "US" else "Asia/Shanghai")
     try:
-        text = str(value or "")
-        if re.fullmatch(r"\d{8}", text) or re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-            # Date-only is deliberately date-only: do not invent a quote time.
-            return date.fromisoformat(text.replace("-", "")).isoformat()
-        if isinstance(value, (int, float)):
-            return datetime.fromtimestamp(value, zone).isoformat()
-        if re.fullmatch(r"\d{14}", text):
-            stamp = datetime.strptime(text, "%Y%m%d%H%M%S").replace(tzinfo=zone)
+        if isinstance(value, int):
+            number = Decimal(value)
+        elif isinstance(value, float):
+            number = Decimal(str(value))
+        elif isinstance(value, str):
+            number = Decimal(value.strip())
         else:
-            stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        return (stamp if stamp.tzinfo else stamp.replace(tzinfo=zone)).isoformat()
-    except (ValueError, OverflowError, OSError):
+            return None
+    except (InvalidOperation, ValueError):
         return None
+    return number if number.is_finite() else None
 
 
-def tail_values(daily, key):
-    values = []
-    for row in reversed(daily):
-        value = number(row.get(key))
-        if value is None:
-            break
-        values.append(value)
-    return values[::-1]
+def _plain(number):
+    text = format(number, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
 
 
-def adj_factor_map(factors):
-    by_date = {}
-    for row in factors:
-        stamp = day(row)
-        factor = number(row.get("adj_factor"))
-        if stamp and factor is not None and factor > 0:
-            by_date[stamp] = factor
-    return by_date
+def _change_text(close, prev):
+    left, right = _decimal(close), _decimal(prev)
+    if left is None or right is None or right == 0:
+        return None
+    return _plain((left / right - Decimal(1)) * Decimal(100))
 
 
-def scale_last(last, last_day, by_date, latest_factor, basis_day):
-    """Place an unadjusted last price onto the same qfq scale as daily bars.
+def _shanghai_day(value):
+    if not _given(value):
+        return ""
+    text = str(value).strip()
+    if "T" in text or text.endswith("Z") or "+" in text[10:]:
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=SHANGHAI)
+            return parsed.astimezone(SHANGHAI).strftime("%Y%m%d")
+    digits = "".join(ch for ch in text if ch.isdigit())
+    return digits[:8] if len(digits) >= 8 else ""
 
-    日线通常停在昨天：当日因子尚未入库时按「无新除权」保留现价（盘中常态）。
-    当日因子已到且与基准日不同，则按因子比缩放到前复权尺度。
+
+def _fail(dataset_id, exc):
+    if exc.error_code == "missing_api_key":
+        raise ValueError("缺少 FINANCEDB_API_KEY") from None
+    status = exc.status if exc.status is not None else ""
+    code = exc.error_code or ""
+    raise ValueError(f"{dataset_id} 读取失败（HTTP {status} {code}）".strip()) from None
+
+
+def _rows(client, dataset_id, **kwargs):
+    try:
+        page = client.get_rows(dataset_id, **kwargs)
+    except OpenFinanceDbError as exc:
+        _fail(dataset_id, exc)
+    return [row for row in page.rows if isinstance(row, dict)]
+
+
+def _realtime(client, dataset_id, code):
+    try:
+        body = client.get_realtime(dataset_id, [code])
+    except OpenFinanceDbError as exc:
+        if exc.status == 503 or exc.error_code == "realtime_unavailable":
+            return None
+        _fail(dataset_id, exc)
+    if not isinstance(body, dict):
+        return None
+    missing = {str(item).strip().upper() for item in body.get("missing_codes") or []}
+    if code.upper() in missing:
+        return None
+    row = next(
+        (
+            item
+            for item in body.get("rows") or []
+            if isinstance(item, dict)
+            and str(item.get("ts_code") or "").upper() == code.upper()
+        ),
+        None,
+    )
+    if row is None or row.get("stale") is True:
+        return None
+    if not _given(row.get("close")) or not _given(row.get("pre_close")):
+        return None
+    return row
+
+
+def _plan(market, listed_fund):
+    if market == "US":
+        return {
+            "daily": "us_daily",
+            "pct": "pct_change",
+            "realtime": None,
+            "adj": None,
+            "adj_field": None,
+            "name_dataset": "us_basic",
+            "name_fields": ("name",),
+            "basic": False,
+        }
+    if market == "HK":
+        return {
+            "daily": "hk_daily",
+            "pct": "pct_chg",
+            "realtime": "rt_hk_k",
+            "adj": "hk_adjfactor",
+            "adj_field": "cum_adjfactor",
+            "name_dataset": "hk_basic",
+            "name_fields": ("name",),
+            "basic": False,
+        }
+    if listed_fund:
+        return {
+            "daily": "fund_daily",
+            "pct": "pct_chg",
+            "realtime": "rt_etf_k",
+            "adj": "fund_adj",
+            "adj_field": "adj_factor",
+            "name_dataset": "etf_basic",
+            "name_fields": ("csname", "cname"),
+            "basic": False,
+        }
+    return {
+        "daily": "daily",
+        "pct": "pct_chg",
+        "realtime": "rt_k",
+        "adj": "adj_factor",
+        "adj_field": "adj_factor",
+        "name_dataset": "stock_basic",
+        "name_fields": ("name",),
+        "basic": True,
+    }
+
+
+def _ex_rights(client, dataset_id, field, code, quote_day):
+    """当天复权因子变了，现价未复权，不能和前复权均线、布林直接比。
+
+    没有现价时点，或最新因子日不是现价当天，不把这一行当成当天除权。
     """
-    if last is None:
-        return None
-    if not last_day or last_day == basis_day:
-        return last
-    factor = by_date.get(last_day)
-    if factor is None:
-        return last
-    if latest_factor is None or latest_factor <= 0:
-        return None
-    return last * factor / latest_factor
+    if not dataset_id or not quote_day:
+        return False
+    rows = _rows(
+        client,
+        dataset_id,
+        code=code,
+        fields=f"trade_date,{field}",
+        limit=2,
+    )
+    if len(rows) < 2 or _shanghai_day(rows[0].get("trade_date")) != quote_day:
+        return False
+    newest, previous = _decimal(rows[0].get(field)), _decimal(rows[1].get(field))
+    if newest is None or previous is None:
+        return True
+    return newest != previous
 
 
-def qfq_daily(daily, factors):
-    by_date = adj_factor_map(factors)
-    missing = [day(row) for row in daily if day(row) not in by_date]
-    if missing:
-        raise ValueError(
-            f"复权因子不完整，缺少 {len(missing)} 个交易日，已拒绝未复权口径"
-        )
-    latest = by_date[day(daily[-1])]
-    adjusted = []
-    for row in daily:
-        scale = by_date[day(row)] / latest
-        item = dict(row)
-        for key in ("open", "high", "low", "close", "pre_close"):
-            value = number(item.get(key))
-            if value is not None:
-                item[key] = value * scale
-        adjusted.append(item)
-    return adjusted, day(daily[-1]), by_date, latest
+def _overlay(data, last):
+    last_n = _decimal(last)
+    if last_n is None:
+        return
+    ma20 = _decimal(data.get("ma20"))
+    if ma20 is not None:
+        data["price_vs_ma20"] = "above" if last_n > ma20 else "below"
+    upper, mid, lower = (
+        _decimal(data.get(key)) for key in ("boll_upper", "boll_mid", "boll_lower")
+    )
+    if None in (upper, mid, lower):
+        return
+    if last_n == mid:
+        data["boll_pos"] = "mid"
+    elif last_n >= upper:
+        data["boll_pos"] = "upper"
+    elif last_n <= lower:
+        data["boll_pos"] = "lower"
+    else:
+        data["boll_pos"] = "inside"
+    if last_n > upper:
+        data["boll_break"] = "up"
+    elif last_n < lower:
+        data["boll_break"] = "down"
+    else:
+        data["boll_break"] = "none"
 
 
-def mean(values, period):
-    return fmean(values[-period:]) if len(values) >= period else None
-
-
-def ema(values, period):
-    result = []
-    for value in values:
-        result.append(
-            value
-            if not result
-            else result[-1] + 2 / (period + 1) * (value - result[-1])
-        )
-    return result
-
-
-def cross(previous_left, previous_right, left, right):
-    if any(value is None for value in (previous_left, previous_right, left, right)):
-        return None
-    if previous_left <= previous_right and left > right:
-        return "golden"
-    if previous_left >= previous_right and left < right:
-        return "dead"
-    return "none"
-
-
-def rsi(values, period):
-    if len(values) <= period:
-        return None
-    diffs = [b - a for a, b in pairwise(values)]
-    gain = fmean(max(v, 0) for v in diffs[:period])
-    loss = fmean(max(-v, 0) for v in diffs[:period])
-    for value in diffs[period:]:
-        gain = (gain * (period - 1) + max(value, 0)) / period
-        loss = (loss * (period - 1) + max(-value, 0)) / period
-    return 100 * gain / (gain + loss) if gain + loss else 50.0
-
-
-def indicators(daily, last):
-    data = dict.fromkeys(FIELDS)
-    closes = tail_values(daily, "close")
-    for period in (5, 10, 20, 60):
-        data[f"ma{period}"] = mean(closes, period)
-    if data["ma20"] is not None:
-        a, b, c = (data[f"ma{n}"] for n in (5, 10, 20))
-        data["ma_align"] = "golden" if a > b > c else "bear" if a < b < c else "mixed"
-        if last is not None:
-            data["price_vs_ma20"] = "above" if last > c else "below"
-        data["ma5_cross_ma20"] = cross(
-            mean(closes[:-1], 5), mean(closes[:-1], 20), a, c
-        )
-        width = 2 * pstdev(closes[-20:])
-        data.update(boll_mid=c, boll_upper=c + width, boll_lower=c - width)
-        if last is not None:
-            data["boll_pos"] = (
-                "mid"
-                if last == c
-                else "upper"
-                if last >= c + width
-                else "lower"
-                if last <= c - width
-                else "inside"
-            )
-            data["boll_break"] = (
-                "up" if last > c + width else "down" if last < c - width else "none"
-            )
-
-    volumes = tail_values(daily, "vol")
-    data["vol"] = volumes[-1] if volumes else None
-    data["vol_ma5"] = mean(volumes, 5)
-    if data["vol_ma5"] and data["vol_ma5"] > 0:
-        ratio = data["vol"] / data["vol_ma5"]
-        data["vol_ratio_5d"] = ratio
-        data["vol_state"] = (
-            "heavy" if ratio >= 1.5 else "light" if ratio <= 0.7 else "normal"
-        )
-
-    if len(closes) >= 26:
-        dif = [fast - slow for fast, slow in zip(ema(closes, 12), ema(closes, 26))]
-        dea = ema(dif, 9)
-        data["macd_dif"] = dif[-1]
-        if len(closes) >= 34:
-            data.update(macd_dea=dea[-1], macd_hist=2 * (dif[-1] - dea[-1]))
-        if len(closes) >= 35:
-            data["macd_cross"] = cross(dif[-2], dea[-2], dif[-1], dea[-1])
-
-    ohlc = []
-    for row in reversed(daily):
-        h, low, c = (number(row.get(key)) for key in ("high", "low", "close"))
-        if any(v is None for v in (h, low, c)) or not low <= c <= h:
-            break
-        ohlc.append((h, low, c))
-    ohlc.reverse()
-    k = d = 50.0
-    kd = []
-    for i in range(8, len(ohlc)):
-        high = max(row[0] for row in ohlc[i - 8 : i + 1])
-        low = min(row[1] for row in ohlc[i - 8 : i + 1])
-        rsv = 100 * (ohlc[i][2] - low) / (high - low) if high > low else 50.0
-        k = (2 * k + rsv) / 3
-        d = (2 * d + k) / 3
-        kd.append((k, d))
-    if kd:
-        data.update(kdj_k=k, kdj_d=d, kdj_j=3 * k - 2 * d)
-    if len(kd) >= 2:
-        data["kdj_cross"] = cross(*kd[-2], *kd[-1])
-    for period in (6, 14):
-        data[f"rsi{period}"] = rsi(closes, period)
-    return data
+def _name(client, dataset_id, fields, code, fallback):
+    rows = _rows(client, dataset_id, code=code, fields=",".join(fields), limit=1)
+    row = rows[0] if rows else {}
+    for key in fields:
+        if _given(row.get(key)):
+            return row.get(key)
+    return fallback
 
 
 def snapshot(symbol, market=None, days=120):
-    if not isinstance(symbol, str) or not symbol.strip():
-        raise ValueError("symbol is required")
-    symbol, market = normalize_security(symbol, market)
-    if isinstance(days, bool) or not isinstance(days, int) or days < 1:
-        raise ValueError("days must be a positive integer")
-    code, realtime_code = codes(symbol, market)
-    segment = {"A": "stock", "HK": "hk", "US": "us"}[market]
-    listed_fund = market == "A" and is_listed_fund(code, market)
-    daily_path = (
-        "/api/v1/findata/etf/daily"
-        if listed_fund
-        else f"/api/v1/findata/{segment}/quote/daily"
+    """days 保留兼容。量化表固定 120 根，脚本不再按 days 重算。"""
+    del days
+    code, selected = normalize_security(symbol, market)
+    listed = is_listed_fund(code, selected)
+    plan = _plan(selected, listed)
+    client = OpenFinanceDbClient()
+    live = _realtime(client, plan["realtime"], code) if plan["realtime"] else None
+    daily_rows = _rows(
+        client,
+        plan["daily"],
+        code=code,
+        fields=f"trade_date,close,pre_close,{plan['pct']}",
+        limit=1,
     )
-    adj_path = (
-        "/api/v1/findata/etf/adj"
-        if listed_fund
-        else f"/api/v1/findata/{segment}/quote/adj-factor"
+    daily = daily_rows[0] if daily_rows else {}
+    if live is None and not daily:
+        raise ValueError(f"{plan['daily']} 无记录")
+    tech_rows = _rows(
+        client,
+        "equity_tech_indicator",
+        code=code,
+        fields="trade_date," + ",".join(TECH_FIELDS),
+        limit=1,
     )
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        daily_future = pool.submit(
-            fetch_json,
-            daily_path,
-            {"ts_code": code, "limit": days},
-        )
-        adj_future = pool.submit(
-            fetch_json,
-            adj_path,
-            {"ts_code": code, "limit": days},
-        )
-        quote_future = pool.submit(
-            fetch_json,
-            "/api/v1/realtime/quotes" if market == "A" else "/api/v1/web/quote",
-            {"symbols": realtime_code}
-            if market == "A"
-            else {"symbol": realtime_code, "market": market},
-        )
-        basic_future = (
-            pool.submit(
-                fetch_json,
-                "/api/v1/findata/stock/daily-basic",
-                {"ts_code": code, "limit": 3},
+    if not tech_rows:
+        raise ValueError("equity_tech_indicator 无记录")
+    tech = tech_rows[0]
+    data = dict.fromkeys(FIELDS)
+    for key in TECH_FIELDS:
+        if key in tech and _given(tech.get(key)):
+            data[key] = tech.get(key)
+    if live is not None:
+        data["last"] = live.get("close")
+        data["prev_close"] = live.get("pre_close")
+        data["change_percent"] = _change_text(live.get("close"), live.get("pre_close"))
+        data["price_source"] = "realtime"
+        data["as_of"] = live.get("source_time") or live.get("collected_at")
+        data["name"] = live.get("name") if _given(live.get("name")) else None
+        quote_day = _shanghai_day(data["as_of"])
+        try:
+            blocked = _ex_rights(
+                client, plan["adj"], plan["adj_field"], code, quote_day
             )
-            if market == "A" and not listed_fund
-            else None
+        except ValueError:
+            blocked = True
+        if not blocked:
+            _overlay(data, data["last"])
+    else:
+        data["last"] = daily.get("close") if _given(daily.get("close")) else None
+        data["prev_close"] = (
+            daily.get("pre_close") if _given(daily.get("pre_close")) else None
         )
-        daily = ordered(daily_future.result())[-days:]
-        factors = ordered(adj_future.result())
-        quote_payload = quote_future.result()
-        basic_rows = ordered(basic_future.result()) if basic_future else []
-    if not daily:
-        raise ValueError("日线数据为空")
-    daily, adj_basis, factor_by_date, latest_factor = qfq_daily(daily, factors)
-    basic = basic_rows[-1] if basic_rows else {}
-    if market == "A":
-        quote_rows = rows(quote_payload)
-        quote = quote_rows[0] if quote_rows else {}
-    else:
-        quote = quote_payload if isinstance(quote_payload, dict) else {}
-    # Tushare A volume is already in hands; HK/US raw shares -> 100-share units.
-    daily = [dict(row) for row in daily]
-    if market != "A":
-        for row in daily:
-            volume = number(row.get("vol"))
-            row["vol"] = volume / 100 if volume is not None else None
-    latest = daily[-1] if daily else {}
-    last = number(quote.get("last", quote.get("price")))
-    quote_time = iso_time(quote.get("time") or quote.get("regular_market_time"), market)
-    # An older cached quote must not replace a newer daily close.
-    if last is not None and (
-        last <= 0 or (quote_time and quote_time[:10].replace("-", "") < day(latest))
-    ):
-        last = None
-    last = scale_last(
-        last,
-        (quote_time or "")[:10].replace("-", ""),
-        factor_by_date,
-        latest_factor,
-        adj_basis,
-    )
-    source = "realtime" if last is not None else "daily"
-    if source == "daily":
-        last = number(latest.get("close"))
-        previous = number(latest.get("pre_close"))
-        if previous is None and len(daily) >= 2:
-            previous = number(daily[-2].get("close"))
-        pct = number(latest.get("pct_chg", latest.get("pct_change")))
-        as_of = iso_time(day(latest), market)
-    else:
-        previous = number(quote.get("prev_close", quote.get("previous_close")))
-        if previous is None:
-            previous = number(
-                latest.get("close")
-                if quote_time and quote_time[:10].replace("-", "") > day(latest)
-                else latest.get("pre_close")
+        pct = daily.get(plan["pct"])
+        data["change_percent"] = pct if _given(pct) else None
+        data["price_source"] = "daily"
+        data["as_of"] = daily.get("trade_date")
+    if not _given(data.get("name")):
+        try:
+            data["name"] = _name(
+                client,
+                plan["name_dataset"],
+                plan["name_fields"],
+                code,
+                data.get("name"),
             )
-        pct = number(quote.get("change_percent", quote.get("change_pct")))
-        as_of = quote_time
-    if pct is None and last is not None and previous:
-        pct = (last / previous - 1) * 100
-    data = indicators(daily, last)
-    data.update(
-        last=last,
-        prev_close=previous,
-        change_percent=pct,
-        price_source=source,
-        name=quote.get("name")
-        or quote.get("longname")
-        or quote.get("shortname")
-        or latest.get("name"),
-        as_of=as_of,
-        adj="qfq",
-        adj_basis=adj_basis,
-    )
-    data.update({key: number(basic.get(key)) for key in BASIC_FIELDS})
+        except ValueError:
+            data["name"] = data.get("name")
+    if plan["basic"]:
+        basic_rows = _rows(
+            client,
+            "daily_basic",
+            code=code,
+            fields="trade_date," + ",".join(BASIC_FIELDS),
+            limit=1,
+        )
+        basic = basic_rows[0] if basic_rows else {}
+        for key in BASIC_FIELDS:
+            if _given(basic.get(key)):
+                data[key] = basic.get(key)
+    data["adj"] = "qfq"
     print(
-        f"tech_snapshot: daily={day(latest) or 'missing'} daily-basic={day(basic) or 'unsupported/unavailable'}",
+        f"tech_snapshot: {code} price_source={data['price_source']} "
+        f"tech={tech.get('trade_date') or 'missing'}",
         file=sys.stderr,
     )
     return data

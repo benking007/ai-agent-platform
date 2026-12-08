@@ -261,30 +261,30 @@ class SecurityNormalizationTests(unittest.TestCase):
         self.assertFalse(is_listed_fund("000001.SZ"))
         self.assertFalse(is_listed_fund("00700.HK"))
 
-    def test_tech_snapshot_infers_endpoint_and_canonical_code(self):
+    def test_tech_snapshot_infers_dataset_and_canonical_code(self):
         module = load_script("tech_snapshot", SimpleNamespace())
-        for value, segment, code in (
-            ("sh600519", "stock", "600519.SH"),
-            ("510300", "etf", "510300.SH"),
-            ("159915", "etf", "159915.SZ"),
-            ("0700", "hk", "00700.HK"),
-            ("aapl.us", "us", "AAPL"),
+        for value, dataset, code, realtime in (
+            ("sh600519", "daily", "600519.SH", "rt_k"),
+            ("510300", "fund_daily", "510300.SH", "rt_etf_k"),
+            ("159915", "fund_daily", "159915.SZ", "rt_etf_k"),
+            ("0700", "hk_daily", "00700.HK", "rt_hk_k"),
+            ("aapl.us", "us_daily", "AAPL", None),
         ):
-            path = (
-                "/api/v1/findata/etf/daily"
-                if segment == "etf"
-                else f"/api/v1/findata/{segment}/quote/daily"
-            )
+            client = Mock()
+            client.get_rows.return_value = SimpleNamespace(rows=[])
+            client.get_realtime.return_value = {"rows": [], "missing_codes": [code]}
             with (
                 self.subTest(value=value),
-                patch.object(module, "fetch_json", return_value={"items": []}) as fetch,
+                patch.object(module, "OpenFinanceDbClient", return_value=client),
             ):
                 with self.assertRaises(ValueError):
                     module.snapshot(value)
-                self.assertIn(
-                    call(path, {"ts_code": code, "limit": 120}),
-                    fetch.call_args_list,
-                )
+            self.assertEqual(client.get_rows.call_args_list[0].args[0], dataset)
+            self.assertEqual(client.get_rows.call_args_list[0].kwargs["code"], code)
+            if realtime is None:
+                client.get_realtime.assert_not_called()
+            else:
+                client.get_realtime.assert_called_with(realtime, [code])
 
     def test_all_eight_metadata_schemas_mark_security_and_auto_market(self):
         for key in SCRIPTS:
