@@ -550,7 +550,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(got["hk00700"]["quote_source"], "open_financedb:hk_daily")
         self.assertIsInstance(got["hk00700"]["change_percent"], str)
 
-    async def test_us_last_reads_us_daily_and_fx_stays_on_fin_data(self):
+    async def test_us_last_reads_us_daily_and_fx_is_not_fetched(self):
         seen = []
 
         def fake_rows(self, dataset_id, *, code=None, start=None, end=None, limit=None, **kwargs):
@@ -568,25 +568,24 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
                 ]
             )
 
-        proxied = AsyncMock(return_value={"items": [{"symbol": "whUSDCNY", "last": "7.10"}]})
         with (
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
             patch("app.quotes.OpenFinanceDbClient.get_realtime", new=Mock(side_effect=AssertionError("rt"))),
-            patch("app.quotes._proxy_get", new=proxied),
+            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
         ):
-            got = await fetch_realtime_map(["usAAPL", "whUSDCNY"])
+            got = await fetch_realtime_map(["usAAPL", "whUSDCNY", "EURUSD", "USDCNY"])
         self.assertEqual(seen, [("us_daily", "AAPL", 1)])
         self.assertEqual(got["usaapl"]["last"], "190.10")
         self.assertEqual(got["usaapl"]["change_percent"], "1.117")
         self.assertEqual(got["usaapl"]["quote_source"], "open_financedb:us_daily")
         self.assertIsInstance(got["usaapl"]["last"], str)
-        self.assertEqual(got["whusdcny"]["last"], "7.10")
-        proxied.assert_awaited()
-        self.assertEqual(proxied.await_args.args[0], "/api/v1/realtime/quotes")
-        self.assertEqual(proxied.await_args.args[1]["symbols"], "whUSDCNY")
+        self.assertNotIn("whusdcny", got)
+        self.assertNotIn("eurusd", got)
+        self.assertNotIn("usdcny", got)
+        proxied.assert_not_awaited()
 
-    async def test_quote_batch_splits_us_daily_from_fx(self):
+    async def test_quote_batch_reads_us_daily_and_skips_fx(self):
         from app.proxy import quote_batch
 
         def fake_rows(self, dataset_id, *, code=None, start=None, end=None, limit=None, **kwargs):
@@ -602,20 +601,20 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
                 ]
             )
 
-        fin = AsyncMock(return_value={"items": [{"symbol": "whUSDCNY", "last": "7.10"}]})
         with (
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
             patch("app.quotes.OpenFinanceDbClient.get_realtime", new=Mock(side_effect=AssertionError("rt"))),
-            patch("app.proxy._fin_data_get", new=fin),
+            patch("app.proxy._fin_data_get", new=AsyncMock()) as fin,
         ):
-            payload = await quote_batch(symbols="usAAPL,whUSDCNY")
-        self.assertEqual(payload["pending_finance_db"], ["whUSDCNY"])
+            payload = await quote_batch(symbols="usAAPL,whUSDCNY,EURUSD")
+        self.assertEqual(payload["pending_finance_db"], [])
+        self.assertEqual(payload["fin_data"], None)
+        self.assertEqual([item["symbol"] for item in payload["items"]], ["usAAPL"])
         self.assertEqual(payload["items"][0]["last"], "190.10")
         self.assertEqual(payload["items"][0]["quote_source"], "open_financedb:us_daily")
-        self.assertEqual(payload["items"][1]["symbol"], "whUSDCNY")
         self.assertEqual(payload["source"], "open:realtime")
-        fin.assert_awaited()
+        fin.assert_not_awaited()
 
     async def test_precious_reads_rt_precious_and_keeps_table_change_percent(self):
         calls = []
@@ -665,7 +664,9 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=Mock(side_effect=AssertionError("daily"))),
             patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
         ):
-            got = await fetch_realtime_map(["XAUUSD", "xagusd", "GC", "AU9999", "whUSDCNY"])
+            got = await fetch_realtime_map(
+                ["XAUUSD", "xagusd", "GC", "AU9999", "whUSDCNY", "EURUSD"]
+            )
         self.assertEqual(calls, [("rt_precious", ["XAUUSD", "XAGUSD", "GC", "AU9999"])])
         self.assertEqual(got["xauusd"]["last"], "2300.50")
         self.assertEqual(got["xauusd"]["prev_close"], "2290.00")
@@ -678,8 +679,9 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(got["xagusd"]["last"], "28.15")
         self.assertEqual(got["gc"]["change_percent"], "0.526")
         self.assertEqual(got["au9999"]["last"], "560.20")
-        proxied.assert_awaited()
-        self.assertEqual(proxied.await_args.args[1]["symbols"], "whUSDCNY")
+        self.assertNotIn("whusdcny", got)
+        self.assertNotIn("eurusd", got)
+        proxied.assert_not_awaited()
 
     async def test_stale_or_missing_precious_is_omitted_without_fin_data(self):
         def fake_rt(self, dataset_id, codes):
@@ -729,7 +731,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(got, {})
         proxied.assert_not_awaited()
 
-    async def test_quote_batch_keeps_fx_pending_and_reads_precious(self):
+    async def test_quote_batch_reads_precious_and_skips_fx(self):
         from app.proxy import quote_batch
 
         seen = []
@@ -749,25 +751,23 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
                 "missing_codes": [],
             }
 
-        fin = AsyncMock(return_value={"items": [{"symbol": "whUSDCNY", "last": "7.10"}]})
         with (
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=Mock(side_effect=AssertionError("daily"))),
-            patch("app.proxy._fin_data_get", new=fin),
+            patch("app.proxy._fin_data_get", new=AsyncMock()) as fin,
         ):
-            payload = await quote_batch(symbols="XAUUSD,whUSDCNY")
-        self.assertEqual(payload["pending_finance_db"], ["whUSDCNY"])
-        self.assertEqual(payload["items"][0]["symbol"], "XAUUSD")
+            payload = await quote_batch(symbols="XAUUSD,whUSDCNY,USDCNY")
+        self.assertEqual(payload["pending_finance_db"], [])
+        self.assertEqual(payload["fin_data"], None)
+        self.assertEqual([item["symbol"] for item in payload["items"]], ["XAUUSD"])
         self.assertEqual(payload["items"][0]["last"], "2300.50")
         self.assertEqual(payload["items"][0]["change_percent"], "0.46")
         self.assertEqual(payload["items"][0]["quote_source"], "open_financedb:rt_precious")
-        self.assertEqual(payload["items"][1]["symbol"], "whUSDCNY")
         self.assertEqual(payload["source"], "open:realtime")
         self.assertEqual(payload["rows"][0]["ts_code"], "XAUUSD")
         self.assertEqual(seen, [("rt_precious", ["XAUUSD"])])
-        fin.assert_awaited()
-        self.assertEqual(fin.await_args.args[1]["symbols"], "whUSDCNY")
+        fin.assert_not_awaited()
 
 
 if __name__ == "__main__":

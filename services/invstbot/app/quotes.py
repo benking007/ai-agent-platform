@@ -4,7 +4,7 @@
 A 股实时仍读 ``rt_k``。港股实时读 ``rt_hk_k``，场内 ETF 实时读 ``rt_etf_k``。
 美股没有实时表，现价和 52 周都读 ``us_daily``。港股 52 周读 ``hk_daily``，
 场内 ETF 52 周读 ``fund_daily``。贵金属 ``XAUUSD``、``XAGUSD``、``GC``、``AU9999``
-读 ``rt_precious``。外汇没有实时表，标成待金融库纳入，暂时仍读 fin-data。
+读 ``rt_precious``。自选不读外汇，六个字母的代码也不再拿去拉行情。
 小数沿用上游字符串，不在这里转成 float。
 """
 from __future__ import annotations
@@ -195,7 +195,8 @@ _PRECIOUS_CODES = frozenset({"XAUUSD", "XAGUSD", "GC", "AU9999"})
 
 
 def _is_us_quote_symbol(symbol: str) -> bool:
-    return bool(re.fullmatch(r"us[A-Za-z][A-Za-z0-9.\-]*", (symbol or "").strip().lower()))
+    """自选美股是小写 ``us`` 前缀加代码，例如 ``usAAPL``。``USDCNY`` 这种六个字母不是美股。"""
+    return bool(re.fullmatch(r"us[A-Za-z][A-Za-z0-9.\-]*", (symbol or "").strip()))
 
 
 def _precious_code(symbol: str) -> str | None:
@@ -206,7 +207,7 @@ def _precious_code(symbol: str) -> str | None:
 
 
 def _is_fx_quote_symbol(symbol: str) -> bool:
-    """外汇没有实时表。日线 ``fx_daily`` 不能代替盘中报价。"""
+    """自选不读这些代码。识别出来后直接跳过，不请求 fin-data。"""
     raw = (symbol or "").strip()
     if not raw or _is_us_quote_symbol(raw):
         return False
@@ -244,7 +245,7 @@ def _hk_ts_code(symbol: str) -> str | None:
 def classify_watchlist_symbols(
     symbols: list[str],
 ) -> tuple[list[str], list[str], list[str], list[str]]:
-    """开放实时、美股日线、贵金属实时、仍要临时读 fin-data 的代码。"""
+    """开放实时、美股日线、贵金属实时、其余仍读 fin-data 的代码。外汇不在其中。"""
     realtime: list[str] = []
     us: list[str] = []
     precious: list[str] = []
@@ -256,12 +257,10 @@ def classify_watchlist_symbols(
         if _precious_code(text):
             precious.append(text)
             continue
+        if _is_fx_quote_symbol(text):
+            continue
         if _is_us_quote_symbol(text):
             us.append(text)
-            continue
-        if _is_fx_quote_symbol(text):
-            # 待金融库纳入：外汇没有对应实时表，暂时仍读 fin-data。
-            pending.append(text)
             continue
         if _realtime_target(text):
             realtime.append(text)
@@ -643,7 +642,7 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
                     _rows, mapped = await asyncio.to_thread(load_precious_quotes, precious)
                     qmap.update(mapped)
                 if pending:
-                    # 待金融库纳入：外汇没有实时表。其余对不上开放实时表的标的暂时仍读 fin-data。
+                    # 外汇已跳过。其余对不上开放实时表的标的暂时仍读 fin-data。
                     payload = await _proxy_get(
                         "/api/v1/realtime/quotes", {"symbols": ",".join(pending)}
                     )

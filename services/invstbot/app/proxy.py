@@ -551,7 +551,7 @@ async def quote_batch(
         description="逗号分隔的标的，如 sh600519,hk00700,usAAPL",
     ),
 ):
-    """实时报价。股票走三张实时表，美股读 us_daily，贵金属读 rt_precious。外汇暂时仍读 fin-data。"""
+    """实时报价。股票走三张实时表，美股读 us_daily，贵金属读 rt_precious。自选不读外汇。"""
     cleaned = symbols.strip()
     if not cleaned:
         raise HTTPException(status_code=400, detail="symbols 不能为空")
@@ -588,7 +588,7 @@ async def quote_batch(
         items.extend(us_quotes.values())
     pending_payload = None
     if pending:
-        # 待金融库纳入：外汇没有实时表。其余对不上开放实时表的标的暂时仍读 fin-data。
+        # 外汇已跳过。其余对不上开放实时表的标的暂时仍读 fin-data。
         pending_payload = await _fin_data_get(
             "/api/v1/realtime/quotes",
             {"symbols": ",".join(pending)},
