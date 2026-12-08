@@ -91,7 +91,7 @@ def _find_python(backend_dir: Path | None) -> str:
 def _run_worker_if_available(kind: str, backend_dir: Path | None, env: dict[str, str], db_backend: str) -> dict | None:
     if not backend_dir or not (backend_dir / "app/open_data/product_worker.py").is_file():
         return None
-    worker_kind = "base-master" if kind == "base" else "purchase-status-all"
+    worker_kind = "base-master"
     ttl = "86400"
     today = date.today().isoformat()
     run_env = {
@@ -148,8 +148,7 @@ def _refresh_mysql(kind: str, env: dict[str, str]) -> int:
     )
     try:
         with conn.cursor() as cur:
-            table = "open_fund_base_watermark" if kind == "base" else "open_fund_product_fact"
-            cur.execute(f"SELECT COUNT(*) AS n FROM `{table}`")
+            cur.execute("SELECT COUNT(*) AS n FROM `open_fund_base_watermark`")
             row = cur.fetchone() or {}
             return int(row.get("n") or 0)
     except BaseException:
@@ -168,15 +167,14 @@ def _refresh_sqlite(kind: str, backend_dir: Path | None, env: dict[str, str]) ->
             raise FileNotFoundError("SQLite iFund database path not configured; set DB_BACKEND=mysql for MySQL")
     conn = sqlite3.connect(db_path)
     try:
-        table = "open_fund_base_watermark" if kind == "base" else "open_fund_product_fact"
-        return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+        return int(conn.execute("SELECT COUNT(*) FROM open_fund_base_watermark").fetchone()[0])
     finally:
         conn.close()
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kind", choices=("base", "extended"), required=True)
+    parser.add_argument("--kind", choices=("base",), required=True)
     args = parser.parse_args()
 
     backend_dir = _resolve_ifund_backend_dir()
