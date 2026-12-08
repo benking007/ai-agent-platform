@@ -108,3 +108,14 @@ def test_cls_realtime_builtin_belongs_to_the_existing_collector():
     from cron.task_decisions import disabled_builtin_reason
 
     assert disabled_builtin_reason("rt_cls_concept_feed") == "D1: scheduled by the independent collector"
+
+
+def test_chain_snapshot_schedule_is_off_because_invstbot_does_not_read_it():
+    from cron.cron_store import BUILTIN_CRON_TASKS
+    from cron.task_decisions import disabled_builtin_reason
+
+    assert disabled_builtin_reason("text_chain_and_proposals") == (
+        "InvstBot no longer reads open_chain_snapshot"
+    )
+    assert BUILTIN_CRON_TASKS["text_chain_and_proposals"]["enabled"] == 0
+    assert "text_chain_and_proposals" in BUILTIN_CRON_TASKS

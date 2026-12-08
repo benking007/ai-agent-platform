@@ -46,6 +46,10 @@ SUPERSEDED_BUILTINS = {"tushare_announcements_daily": "aspd_announcements_daily"
 # storage default, so the jobs that expire business rows by age are stopped.
 RETENTION_RETIRED_BUILTINS = frozenset({"kaipanla_cleanup", "compat_diagnostics_prune"})
 
+# InvstBot on main has no caller for this table. The builtin only inserts it.
+# Seeding sets enabled on insert and does not rewrite an existing cron_tasks row.
+INVSTBOT_UNUSED_BUILTINS = frozenset({"text_chain_and_proposals"})
+
 # D5: the A-share daily trio has one writer, ops_incremental_daily. These
 # definitions stay registered and disabled.
 RETIRED_SYNC_DEFINITIONS = frozenset({
@@ -98,4 +102,6 @@ def disabled_builtin_reason(source_id: str) -> str | None:
         return f"D5: superseded by {SUPERSEDED_BUILTINS[source_id]}"
     if source_id in RETENTION_RETIRED_BUILTINS:
         return "D9: business data is kept; no age-based deletion"
+    if source_id in INVSTBOT_UNUSED_BUILTINS:
+        return "InvstBot no longer reads open_chain_snapshot"
     return None
