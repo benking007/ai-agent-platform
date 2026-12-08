@@ -416,7 +416,7 @@ def test_ifund_open_sync_uses_mysql_backend_when_db_type_is_mysql(monkeypatch):
 def test_openapi_cron_commands_do_not_hardcode_test_paths_or_single_stocks():
     from cron import cron_store
 
-    openapi_keys = (
+    removed_keys = (
         "rt_a_stock_feed",
         "rt_index_feed",
         "rt_industry_feed",
@@ -430,19 +430,17 @@ def test_openapi_cron_commands_do_not_hardcode_test_paths_or_single_stocks():
         "text_news_rolling",
         "text_chain_and_proposals",
         "macro_economy_curves",
-        "ifund_base_sync",
-        "ifund_extended_products",
         "open_market_prune_daily",
-        "compat_diagnostics_prune",
     )
-    for key in openapi_keys:
+    kept_keys = ("ifund_base_sync", "ifund_extended_products", "compat_diagnostics_prune")
+    for key in removed_keys:
+        assert key not in cron_store.BUILTIN_CRON_TASKS
+        assert key not in cron_store.SOURCE_COMMANDS
+    for key in kept_keys:
         assert key in cron_store.BUILTIN_CRON_TASKS
         cmd_str = " ".join(cron_store.SOURCE_COMMANDS[key])
         assert "/home/ubuntu" not in cmd_str
         assert "600519" not in cmd_str
-    assert "valuation-latest" in " ".join(cron_store.SOURCE_COMMANDS["eod_cb_and_tail_daily"])
-    assert "hk_margin_worker" in " ".join(cron_store.SOURCE_COMMANDS["gov_margin_targets_esg"])
-    assert "yield-curve" in " ".join(cron_store.SOURCE_COMMANDS["macro_economy_curves"])
 
 
 def test_preopen_call_auction_realtime_value_accepts_today_session_and_zero_close():

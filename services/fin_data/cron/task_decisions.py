@@ -9,9 +9,9 @@ definitions (legacy_crawl adapter) and run-now still call those commands.
 """
 from __future__ import annotations
 
-# D1: the independent collector (financial-collection.service) refreshes these
-# open-platform products. Every supplementary and market-snapshot catalog entry
-# belongs here as well; those are added by prefix below.
+# D1: these source ids used to be refreshed by financial-collection.service.
+# That unit is no longer in the repo. The ids stay here so a leftover
+# cron_tasks row is still recognized, then deleted via REMOVED_SOURCES.
 COLLECTOR_OWNED_BUILTINS = frozenset({
     "rt_a_stock_feed",
     "rt_index_feed",
@@ -46,9 +46,25 @@ SUPERSEDED_BUILTINS = {"tushare_announcements_daily": "aspd_announcements_daily"
 # storage default, so the jobs that expire business rows by age are stopped.
 RETENTION_RETIRED_BUILTINS = frozenset({"kaipanla_cleanup", "compat_diagnostics_prune"})
 
-# InvstBot on main has no caller for this table. The builtin only inserts it.
-# Seeding sets enabled on insert and does not rewrite an existing cron_tasks row.
-INVSTBOT_UNUSED_BUILTINS = frozenset({"text_chain_and_proposals"})
+# These builtins only refreshed open_* tables. The commands are gone.
+# apply_task_decisions.py --phase cleanup deletes leftover cron_tasks rows.
+# This module does not run that script and does not touch a live database.
+OPEN_PLATFORM_REMOVED_BUILTINS = frozenset({
+    "rt_a_stock_feed",
+    "rt_index_feed",
+    "rt_industry_feed",
+    "rt_cls_concept_feed",
+    "rt_stock_moneyflow",
+    "rt_sz_etf_iopv",
+    "eod_market_cross_section",
+    "eod_daily_screens",
+    "eod_cb_and_tail_daily",
+    "gov_margin_targets_esg",
+    "text_news_rolling",
+    "text_chain_and_proposals",
+    "macro_economy_curves",
+    "open_market_prune_daily",
+})
 
 # D5: the A-share daily trio has one writer, ops_incremental_daily. These
 # definitions stay registered and disabled.
@@ -60,7 +76,15 @@ RETIRED_SYNC_DEFINITIONS = frozenset({
     "conditional_repair",
 })
 
-# Sources whose command is gone from the code. Their cron_tasks rows are deleted.
+# Sources whose command is gone from the code. Their cron_tasks rows are deleted
+# by scripts/apply_task_decisions.py --phase cleanup. Do not run that here.
+def _open_catalog_source_ids() -> frozenset[str]:
+    from open_products.market_snapshot_catalog import CATALOG as market
+    from open_products.supplementary_catalog import CATALOG as supplementary
+
+    return frozenset(item["source_id"] for item in (*supplementary, *market))
+
+
 REMOVED_SOURCES = frozenset({
     "xtick_news",
     "xtick_limitboard",
@@ -72,7 +96,7 @@ REMOVED_SOURCES = frozenset({
     "xtick_fundamental",
     "red_k_pick",
     "stock_tracker_leader_pick",
-})
+}) | OPEN_PLATFORM_REMOVED_BUILTINS | _open_catalog_source_ids()
 
 # Strategy and agent jobs now scheduled by cron/strategy_crontab.txt. Their
 # cron_tasks rows are deleted once that crontab is installed on the host.
@@ -102,6 +126,4 @@ def disabled_builtin_reason(source_id: str) -> str | None:
         return f"D5: superseded by {SUPERSEDED_BUILTINS[source_id]}"
     if source_id in RETENTION_RETIRED_BUILTINS:
         return "D9: business data is kept; no age-based deletion"
-    if source_id in INVSTBOT_UNUSED_BUILTINS:
-        return "InvstBot no longer reads open_chain_snapshot"
     return None

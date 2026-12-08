@@ -84,9 +84,10 @@ def test_systemd_loader_reads_timers_and_loops(tmp_path):
 def test_repository_inventory_covers_every_plane():
     report = inv.inventory()
     assert set(report["planes"]) >= {
-        "apscheduler_builtin", "inprocess_hardcoded", "ops_sync_definition", "runtime_manifest", "system_crontab",
+        "apscheduler_builtin", "inprocess_hardcoded", "ops_sync_definition", "system_crontab",
         "systemd_unit",
     }
+    assert "runtime_manifest" not in report["planes"]
     assert report["task_definitions"] == len(report["tasks"])
     assert all(t["signature"] for t in report["tasks"])
 
@@ -110,12 +111,13 @@ def test_cls_realtime_builtin_belongs_to_the_existing_collector():
     assert disabled_builtin_reason("rt_cls_concept_feed") == "D1: scheduled by the independent collector"
 
 
-def test_chain_snapshot_schedule_is_off_because_invstbot_does_not_read_it():
-    from cron.cron_store import BUILTIN_CRON_TASKS
-    from cron.task_decisions import disabled_builtin_reason
+def test_chain_snapshot_schedule_is_removed():
+    from cron.cron_store import BUILTIN_CRON_TASKS, SOURCE_COMMANDS
+    from cron.task_decisions import REMOVED_SOURCES
 
-    assert disabled_builtin_reason("text_chain_and_proposals") == (
-        "InvstBot no longer reads open_chain_snapshot"
+    assert "text_chain_and_proposals" not in BUILTIN_CRON_TASKS
+    assert "text_chain_and_proposals" not in SOURCE_COMMANDS
+    assert "text_chain_and_proposals" in REMOVED_SOURCES
+    assert "open_chain_snapshot" not in "".join(
+        " ".join(cmd) for cmd in SOURCE_COMMANDS.values()
     )
-    assert BUILTIN_CRON_TASKS["text_chain_and_proposals"]["enabled"] == 0
-    assert "text_chain_and_proposals" in BUILTIN_CRON_TASKS

@@ -51,17 +51,13 @@ def test_catalog_covers_the_38_missing_products_and_keeps_rates_task():
     assert len({item["source_id"] for item in CATALOG}) == 38
     assert len({item["job"] for item in CATALOG}) == 38
     assert len({item["cron_expr"] for item in CATALOG}) == 38
-    rates = cron_store.SOURCE_COMMANDS["gov_margin_targets_esg"]
-    assert rates[-3:] == ["-m", "open_products.hk_margin_worker", "rates"]
-    assert cron_store.BUILTIN_CRON_TASKS["gov_margin_targets_esg"]["cron_expr"] == "35 19 * * 0-4"
+    from cron.task_decisions import REMOVED_SOURCES
+    assert "gov_margin_targets_esg" not in cron_store.SOURCE_COMMANDS
+    assert "gov_margin_targets_esg" in REMOVED_SOURCES
     for item in CATALOG:
-        command = cron_store.SOURCE_COMMANDS[item["source_id"]]
-        task = cron_store.BUILTIN_CRON_TASKS[item["source_id"]]
-        assert command[-2:] == ["open_products.supplementary_schedule", item["job"]]
-        assert task["cron_expr"] == item["cron_expr"]
-        assert task["label"] == item["label"]
-        assert task["enabled"] == 0
-        assert task["source_id"] == item["source_id"]
+        assert item["source_id"] not in cron_store.SOURCE_COMMANDS
+        assert item["source_id"] not in cron_store.BUILTIN_CRON_TASKS
+        assert item["source_id"] in REMOVED_SOURCES
 
 
 def test_cron_gap_is_shorter_than_batch_ttl_and_not_in_crontab():
@@ -71,7 +67,7 @@ def test_cron_gap_is_shorter_than_batch_ttl_and_not_in_crontab():
 
     assert SWEEP_BUDGET_SECONDS < TASK_TIMEOUT_SECONDS < 6 * 3600
     for item in CATALOG:
-        assert cron_store._TASK_TIMEOUTS[item["source_id"]] == TASK_TIMEOUT_SECONDS
+        assert item["source_id"] not in cron_store._TASK_TIMEOUTS
 
     for item in CATALOG:
         gap = _max_gap_seconds(item["cron_expr"])
@@ -255,18 +251,18 @@ def test_mysql_seed_inserts_new_tasks_and_keeps_operator_cron(monkeypatch):
         row["source_id"]: row
         for row in query("SELECT source_id, label, cron_expr, builtin_key FROM cron_tasks")
     }
-    assert stored["gov_margin_targets_esg"]["cron_expr"] == "35 19 * * 0-4"
     from open_products.supplementary_catalog import CATALOG
     sample = CATALOG[0]
-    assert stored[sample["source_id"]]["cron_expr"] == sample["cron_expr"]
-    assert stored[sample["source_id"]]["builtin_key"] == sample["source_id"]
+    assert sample["source_id"] not in stored
+    assert "gov_margin_targets_esg" not in stored
+    assert "ths_flash" in stored
 
     task_id = query(
-        "SELECT id FROM cron_tasks WHERE source_id = ?", (sample["source_id"],)
+        "SELECT id FROM cron_tasks WHERE source_id = ?", ("ths_flash",)
     )[0]["id"]
     cron_store.update_task(task_id, cron_expr="15 1 * * *")
-    spec = dict(cron_store.BUILTIN_CRON_TASKS[sample["source_id"]], cron_expr="45 1 * * *")
-    monkeypatch.setitem(cron_store.BUILTIN_CRON_TASKS, sample["source_id"], spec)
+    spec = dict(cron_store.BUILTIN_CRON_TASKS["ths_flash"], cron_expr="45 1 * * *")
+    monkeypatch.setitem(cron_store.BUILTIN_CRON_TASKS, "ths_flash", spec)
     again = cron_store.seed_builtin_cron_tasks()
     assert again["kept_operator_edit"] >= 1
     assert again["inserted"] == 0

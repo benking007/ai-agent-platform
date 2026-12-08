@@ -230,14 +230,17 @@ def load_sync_definitions() -> list[dict[str, Any]]:
 
 
 def manifest_files() -> list[Path]:
-    if COLLECTION_SERVICE.exists():
-        text = COLLECTION_SERVICE.read_text(encoding="utf-8")
-        found = re.findall(r"--manifest\s+(\S+)", text)
-        prefix = "/opt/ai-platform/services/fin_data/"
-        paths = [ROOT / f[len(prefix):] for f in found if f.startswith(prefix)]
-        if paths:
-            return paths
-    return sorted([*ROOT.glob("config/*-runtime.json"), *ROOT.glob("open_products/*_runtime_jobs.json")])
+    """Only the collector unit schedules these manifests.
+
+    The unit only existed for open_* collection. When it is not in the repo,
+    the JSON files are not a live schedule.
+    """
+    if not COLLECTION_SERVICE.exists():
+        return []
+    text = COLLECTION_SERVICE.read_text(encoding="utf-8")
+    found = re.findall(r"--manifest\s+(\S+)", text)
+    prefix = "/opt/ai-platform/services/fin_data/"
+    return [ROOT / f[len(prefix):] for f in found if f.startswith(prefix)]
 
 
 def load_manifests(files: Iterable[Path] | None = None) -> list[dict[str, Any]]:
