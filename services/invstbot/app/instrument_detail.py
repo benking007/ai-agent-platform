@@ -390,6 +390,29 @@ def otc(asset):
     return asset.asset_kind == "fund" and asset.listing_type == "off_exchange"
 
 
+def _equity_quote_request(symbol: str) -> tuple[str, dict]:
+    """能对上开放库的现价走对应旧路径，由代理改读开放库。外汇不读。"""
+    from .open_cutover import _realtime_target
+    from .quotes import _is_fx_quote_symbol, _is_us_quote_symbol
+
+    text = (symbol or "").strip()
+    if not text or _is_fx_quote_symbol(text):
+        return "", {}
+    if _is_us_quote_symbol(text):
+        return "/api/v1/findata/us/quote/daily", {"ts_code": text[2:], "limit": 1}
+    target = _realtime_target(text)
+    paths = {
+        "rt_hk_k": "/api/v1/findata/hk/quote/realtime",
+        "rt_etf_k": "/api/v1/findata/etf/realtime",
+        "rt_k": "/api/v1/aspd/quote/realtime",
+        "rt_idx_k": "/api/v1/findata/index/quote/realtime",
+    }
+    if target and target[0] in paths:
+        return paths[target[0]], {"symbols": text}
+    # 待金融库纳入：对不上开放实时表的标的暂时仍读 fin-data。
+    return "/api/v1/realtime/quotes", {"symbols": text}
+
+
 @router.get("/membership")
 def instrument_membership(
     asset: AssetIdentity = Depends(identity), user: dict = Depends(get_current_user)
@@ -423,17 +446,28 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
         )
         row["nav_date"] = first(row, "nav_date", "date", "trade_date")
         result = quote_row(row, asset, "iFund · NAV", nav=True)
+    elif asset.asset_kind == "metal" and asset.normalized_code in {"XAUUSD", "AU9999"}:
+        from .quotes import load_precious_quotes
+
+        code = asset.normalized_code
+        try:
+            _raw, mapped = await asyncio.to_thread(load_precious_quotes, [code])
+        except Exception:  # noqa: BLE001
+            mapped = {}
+        result = quote_row(
+            mapped.get(code.lower()) or {},
+            asset,
+            "open_financedb:rt_precious",
+        )
+        error = None if result["available"] else {
+            "source": "rt_precious",
+            "code": "unavailable",
+            "retryable": True,
+        }
     elif asset.asset_kind == "metal":
-        key = (
-            "hf_XAU"
-            if asset.market == "GLOBAL"
-            else "gds_AUTD" if asset.normalized_code == "AUTD" else "AU9999"
-        )
-        path = (
-            "/api/v1/realtime/sge"
-            if key == "AU9999"
-            else "/api/v1/realtime/precious-metals"
-        )
+        # 待金融库纳入：Au(T+D) 不在 rt_precious 的四个代码里，暂时仍读 fin-data。
+        key = "gds_AUTD" if asset.normalized_code == "AUTD" else asset.normalized_code
+        path = "/api/v1/realtime/precious-metals"
         payload, error = await read(path, {"products": key}, timeout=8)
         row = next(
             (
@@ -449,7 +483,6 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
         if row is None and len(rows(payload)) == 1:
             row = rows(payload)[0]
         row = dict(row or {})
-        # Implied previous-close is explicitly marked untrusted by the metal source.
         flags = row.get("field_flags") or {}
         close_flag = flags.get("last_close") or {}
         if close_flag and not (
@@ -460,18 +493,25 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
         result = quote_row(row, asset, path)
     else:
         symbol = asset.output("realtime")
-        payload, error = await read(
-            "/api/v1/realtime/quotes", {"symbols": symbol}, timeout=8
-        )
-        data = rows(payload)
-        row = dict(data[0] if data else {})
-        if isinstance(payload, dict) and not first(
-            row, "quote_time", "time", "updated_at", "datetime"
-        ):
-            fetched = payload.get("fetched_at")
-            if fetched:
-                row["_fetched_at"] = fetched
-        result = quote_row(row, asset, "fin-data · quote")
+        path, params = _equity_quote_request(symbol)
+        if not path:
+            result = quote_row({}, asset, "skipped")
+        else:
+            payload, error = await read(path, params, timeout=8)
+            data = rows(payload)
+            row = dict(data[0] if data else {})
+            if isinstance(payload, dict) and not first(
+                row, "quote_time", "time", "updated_at", "datetime", "trade_date"
+            ):
+                fetched = payload.get("fetched_at")
+                if fetched:
+                    row["_fetched_at"] = fetched
+            source = (
+                "fin-data · quote"
+                if path == "/api/v1/realtime/quotes"
+                else f"open_financedb:{path.rsplit('/', 1)[-1]}"
+            )
+            result = quote_row(row, asset, source)
     return {
         "instrument": subject(asset),
         "quote": result,
@@ -500,6 +540,7 @@ async def instrument_history(
         basis, source = "unit_nav", "iFund"
     elif asset.asset_kind == "metal":
         if asset.market == "GLOBAL":
+            # 待金融库纳入：伦敦金历史图仍读这份综述。本地开放路由表没有 metal_indicator_daily。
             path = "/api/v1/composite/gold-snapshot"
             windows = []
             cursor = date.fromisoformat(start)
@@ -532,16 +573,14 @@ async def instrument_history(
             points = history_points(payload)
         source = path
     elif asset.market == "HK":
-        # This compatibility URL reads maintained market_daily_kline, not the
-        # discontinued XTick feed. Its prices are explicitly unadjusted.
-        path = "/api/v1/xtick/kline-local"
+        # 港股日线读开放库 hk_daily。价格不复权。
+        path = "/api/v1/findata/hk/quote/daily"
         payload, error = await read(
             path,
             {
-                "symbol": asset.output("ts_code"),
-                "period": "1d",
-                "start_date": start,
-                "end_date": date.today().isoformat(),
+                "ts_code": asset.output("ts_code"),
+                "start_date": start.replace("-", ""),
+                "end_date": date.today().strftime("%Y%m%d"),
                 "limit": 1000,
             },
             timeout=8,
@@ -556,8 +595,8 @@ async def instrument_history(
             errors.append(error)
         error = None
         if len(points) < 2:
-            # Optional auxiliary source, never splice adjusted Yahoo points into
-            # local unadjusted history or silently relabel their price basis.
+            # 待金融库纳入：开放库日线不够画图时，暂时仍读 fin-data 的网页历史。
+            # 不把复权价拼进不复权序列，也不改已有点的价格口径。
             fallback, fallback_error = await read(
                 "/api/v1/web/history",
                 {
@@ -600,6 +639,7 @@ async def instrument_history(
             errors.append(error)
         error = None
         if len(points) < 2:
+            # 待金融库纳入：us_daily 不够画图时，暂时仍读 fin-data 的网页历史。
             fallback, fallback_error = await read(
                 "/api/v1/web/history",
                 {
@@ -635,7 +675,23 @@ async def instrument_history(
     # quote's open/high/low/last, dated in the listing's exchange timezone.
     if asset.asset_kind != "metal" and not otc(asset):
         try:
-            live = await instrument_quote(asset)
+            if asset.market == "US":
+                # 待金融库纳入：美股没有盘中表。现价读 us_daily，当日 K 线暂时仍读 fin-data。
+                live_payload, _live_error = await read(
+                    "/api/v1/realtime/quotes",
+                    {"symbols": asset.output("realtime")},
+                    timeout=8,
+                )
+                live_rows = rows(live_payload)
+                live = {
+                    "quote": quote_row(
+                        dict(live_rows[0] if live_rows else {}),
+                        asset,
+                        "fin-data · quote",
+                    )
+                }
+            else:
+                live = await instrument_quote(asset)
         except Exception:
             live = {}
         points, live_as_of = merge_live_candle(
@@ -1092,6 +1148,8 @@ def events_from(onepage):
 
 
 async def stock_detail(asset):
+    # 待金融库纳入：个股综述、网页行情和主数据档案没有对应的单表，暂时仍读 fin-data。
+    # 港股、美股三张报表走已对上的 fina 路径，由代理改读开放库。
     is_cn = asset.market in {"SH", "SZ", "BJ", "CN"}
     path = (
         "/api/v1/composite/onepage"
@@ -1447,6 +1505,7 @@ async def fund_detail(asset):
 
 
 async def gold_detail(asset):
+    # 待金融库纳入：实际利率、美元指数、COT 没有对应单表，暂时仍读 fin-data。
     done = await asyncio.gather(
         read("/api/v1/composite/gold-context"),
         read("/api/v1/composite/gold-snapshot", {"limit": 2}),

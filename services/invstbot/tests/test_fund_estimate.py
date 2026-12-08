@@ -1627,10 +1627,10 @@ class LatestTradeDateGoldTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_sge_accepts_latest_trade_date(self):
         client = FundDataClient()
-        items = [{"date": "2026-08-28", "change_percent": 0.42}]
+        raw = [{"ts_code": "AU9999", "date": "2026-08-28", "change_percent": "0.42", "stale": False}]
         with patch("app.fund_estimate._today", return_value=date(2026, 8, 30)), \
              patch.object(client, "latest_trade_date", AsyncMock(return_value="2026-08-28")), \
-             patch("app.fund_estimate._soft_get", new=AsyncMock(return_value={"items": items})):
+             patch("app.quotes.load_precious_quotes", return_value=(raw, {})):
             got = await client.sge_gold_change()
         self.assertAlmostEqual(got, 0.42, places=4)
         self.assertAlmostEqual(read_gold_close_cache("AU9999", "2026-08-28"), 0.42, places=4)
@@ -1638,19 +1638,19 @@ class LatestTradeDateGoldTests(unittest.IsolatedAsyncioTestCase):
     async def test_sge_mismatch_reads_cache(self):
         upsert_gold_close_cache("AU9999", "2026-08-28", 0.55)
         client = FundDataClient()
-        items = [{"date": "2026-08-29", "change_percent": 9.99}]
+        raw = [{"ts_code": "AU9999", "date": "2026-08-29", "change_percent": "9.99", "stale": False}]
         with patch("app.fund_estimate._today", return_value=date(2026, 8, 30)), \
              patch.object(client, "latest_trade_date", AsyncMock(return_value="2026-08-28")), \
-             patch("app.fund_estimate._soft_get", new=AsyncMock(return_value={"items": items})):
+             patch("app.quotes.load_precious_quotes", return_value=(raw, {})):
             got = await client.sge_gold_change()
         self.assertAlmostEqual(got, 0.55, places=4)
 
     async def test_sge_fallback_today_when_calendar_missing(self):
         client = FundDataClient()
-        items = [{"date": "2026-08-28", "change_percent": 0.42}]
+        raw = [{"ts_code": "AU9999", "date": "2026-08-28", "change_percent": "0.42", "stale": False}]
         with patch("app.fund_estimate._today", return_value=date(2026, 8, 30)), \
              patch.object(client, "latest_trade_date", AsyncMock(return_value=None)), \
-             patch("app.fund_estimate._soft_get", new=AsyncMock(return_value={"items": items})):
+             patch("app.quotes.load_precious_quotes", return_value=(raw, {})):
             self.assertIsNone(await client.sge_gold_change())
 
     def test_gold_close_cache_upsert_keeps_history(self):

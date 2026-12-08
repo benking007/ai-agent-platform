@@ -588,7 +588,7 @@ async def quote_batch(
         items.extend(us_quotes.values())
     pending_payload = None
     if pending:
-        # 外汇已跳过。其余对不上开放实时表的标的暂时仍读 fin-data。
+        # 待金融库纳入：外汇已跳过。其余对不上开放实时表的标的暂时仍读 fin-data。
         pending_payload = await _fin_data_get(
             "/api/v1/realtime/quotes",
             {"symbols": ",".join(pending)},

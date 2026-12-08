@@ -146,7 +146,7 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fetch.await_count, 2)
         path, params = fetch.await_args_list[0].args
         self.assertEqual(path, "/api/v1/findata/stock/quote/daily")
-        self.assertEqual(fetch.await_args_list[1].args[0], "/api/v1/realtime/quotes")
+        self.assertEqual(fetch.await_args_list[1].args[0], "/api/v1/aspd/quote/realtime")
         self.assertEqual(params["ts_code"], "600036.SH")
         self.assertNotIn("trade_date", params)
         self.assertNotIn("secret", str(result))
@@ -220,20 +220,22 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(
                         [path for path, _ in calls],
-                        ["/api/v1/xtick/kline-local", "/api/v1/realtime/quotes"],
+                        [
+                            "/api/v1/findata/hk/quote/daily",
+                            "/api/v1/findata/hk/quote/realtime",
+                        ],
                     )
                     path, params = calls[0]
-                    self.assertEqual(path, "/api/v1/xtick/kline-local")
+                    self.assertEqual(path, "/api/v1/findata/hk/quote/daily")
                     self.assertEqual(
-                        params["symbol"], symbol.removesuffix(".HK") + ".HK"
+                        params["ts_code"], symbol.removesuffix(".HK") + ".HK"
                     )
-                    self.assertEqual(params["period"], "1d")
                     self.assertEqual(params["limit"], 1000)
                     self.assertEqual(
                         params["start_date"],
-                        str(today - timedelta(days=api.RANGES[window])),
+                        (today - timedelta(days=api.RANGES[window])).strftime("%Y%m%d"),
                     )
-                    self.assertEqual(params["end_date"], str(today))
+                    self.assertEqual(params["end_date"], today.strftime("%Y%m%d"))
                     self.assertEqual(
                         [p["value"] for p in result["points"]], [66.5, 67.2]
                     )
@@ -446,26 +448,53 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         available = [m for m in result["metrics"] if m["available"]]
         self.assertGreaterEqual(len(available), 4)
         self.assertEqual(result["as_of"], "20261030")
-        payload = {
+        def fake_rt(self, dataset_id, codes):
+            return {
+                "rows": [
+                    {
+                        "ts_code": "XAUUSD",
+                        "current_price": "2500",
+                        "last_close": "2400",
+                        "change_percent": "4.1667",
+                        "date": "2026-11-02",
+                        "update_time": "10:01:00",
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch.object(api, "_proxy_get", new_callable=AsyncMock) as fin,
+        ):
+            result = await api.instrument_quote(api.identity("XAUUSD", "metal", "", ""))
+        self.assertEqual(result["quote"]["unit"], "USD/oz")
+        self.assertEqual(result["quote"]["price"], 2500)
+        self.assertEqual(result["quote"]["prev_close"], 2400)
+        self.assertEqual(result["quote"]["change_pct"], 4.1667)
+        self.assertEqual(result["quote"]["as_of"], "2026-11-02 10:01:00")
+        fin.assert_not_awaited()
+        autd = {
             "items": [
                 {
-                    "product_key": "hf_XAU",
-                    "current_price": 2500,
-                    "last_close": 2400,
+                    "product_key": "gds_AUTD",
+                    "current_price": 500,
+                    "last_close": 490,
                     "date": "2026-11-02",
-                    "update_time": "10:01:00",
+                    "update_time": "15:30:00",
                     "field_flags": {
                         "last_close": {"trusted": False, "status": "implied_from_pct"}
                     },
                 }
             ]
         }
-        with patch.object(api, "_proxy_get", new=AsyncMock(return_value=payload)):
-            result = await api.instrument_quote(api.identity("XAUUSD", "metal", "", ""))
-        self.assertEqual(result["quote"]["unit"], "USD/oz")
+        with patch.object(api, "_proxy_get", new=AsyncMock(return_value=autd)) as fin:
+            result = await api.instrument_quote(api.identity("AUTD", "metal", "", ""))
         self.assertIsNone(result["quote"]["prev_close"])
         self.assertIsNone(result["quote"]["change_pct"])
-        self.assertEqual(result["quote"]["as_of"], "2026-11-02 10:01:00")
+        fin.assert_awaited()
         context = {
             "real_rate_tips_10y": {
                 "available": True,
@@ -916,6 +945,36 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["peers_level"], "L1")
         self.assertEqual(result["peers_basis"], "industry_valuation_extremes")
         self.assertEqual(result["peers_as_of"], "2026-11-01")
+
+    async def test_precious_quote_reads_rt_precious_without_fin_data(self):
+        calls = []
+
+        def fake_rt(self, dataset_id, codes):
+            calls.append((dataset_id, list(codes)))
+            return {
+                "rows": [
+                    {
+                        "ts_code": "XAUUSD",
+                        "current_price": "2300.50",
+                        "last_close": "2290.00",
+                        "change_percent": "0.46",
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch.object(api, "_proxy_get", new_callable=AsyncMock) as fin,
+        ):
+            result = await api.instrument_quote(api.identity("XAUUSD", "metal", "", ""))
+        self.assertEqual(calls, [("rt_precious", ["XAUUSD"])])
+        self.assertEqual(result["quote"]["price"], 2300.50)
+        self.assertEqual(result["quote"]["change_pct"], 0.46)
+        self.assertEqual(result["quote"]["source"], "open_financedb:rt_precious")
+        fin.assert_not_awaited()
 
     def test_membership_is_account_scoped_and_not_selected_group_scoped(self):
         cursor = MagicMock()

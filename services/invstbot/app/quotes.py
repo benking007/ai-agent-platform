@@ -432,6 +432,8 @@ def load_precious_quotes(symbols: list[str]) -> tuple[list[dict], dict[str, dict
             "high": row.get("high"),
             "low": row.get("low"),
             "name": row.get("name"),
+            "date": row.get("date"),
+            "update_time": row.get("update_time"),
             "time": (
                 row.get("source_time")
                 or row.get("collected_at")
@@ -642,7 +644,7 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
                     _rows, mapped = await asyncio.to_thread(load_precious_quotes, precious)
                     qmap.update(mapped)
                 if pending:
-                    # 外汇已跳过。其余对不上开放实时表的标的暂时仍读 fin-data。
+                    # 待金融库纳入：外汇已跳过。其余对不上开放实时表的标的暂时仍读 fin-data。
                     payload = await _proxy_get(
                         "/api/v1/realtime/quotes", {"symbols": ",".join(pending)}
                     )
