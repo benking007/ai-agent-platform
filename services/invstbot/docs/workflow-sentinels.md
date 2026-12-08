@@ -17,7 +17,7 @@
 
 协议：`python main.py --task-id N --params '<JSON>'`；stdout 只能有一行 JSON `{ "ok": true, "data": ... }` 或 `{ "ok": false, "error": "..." }`。日志放 stderr。复用 run_script 的重试、超时与进程组取消。data_script 默认单次超时60秒，watch 固定60秒；重试受总哨兵墙钟预算限制。
 
-环境复用 `_script_base_env` 白名单；FIN_DATA_BASE_URL / MYFUND_FIN_DATA_BASE 在已有白名单内并经回归验证。固定 PYTHONPATH 包含服务根与 app，保证 `import tasksdk`；强制 MYFUND_DISABLE_DOTENV=1，脚本参数不能覆盖环境或导入路径。
+环境复用 `_script_base_env` 白名单。其它任务脚本仍可继承 `FIN_DATA_BASE_URL` / `MYFUND_FIN_DATA_BASE`。例行脚本 `tech_snapshot`、`metals_snapshot` 启动时去掉这两项，只保留 `FINANCEDB_BASE_URL` / `FINANCEDB_API_KEY`。固定 PYTHONPATH 包含服务根与 app，保证 `import tasksdk`；强制 MYFUND_DISABLE_DOTENV=1，脚本参数不能覆盖环境或导入路径。
 
 可选元数据：库脚本相邻 `metadata.json`，模板脚本同名 `.json`：`{description, paramsSchema, outputs}`。缺省 schema 是 object，说明标明未提供参数说明。共用 `_common.add_common_args` 的模板以及 `fetch_quote` 同时接受 `--param` 和 `--params`，`--date` 可省略；原有任务包调用方式保持兼容。
 
@@ -156,7 +156,7 @@ watch 结果额外提供 `notificationText`，`POST /api/automations/{task_id}/w
 
 美股固定上述时段，简化不处理夏令时切换；午夜到 04:00 用前一日（开盘日）查交易日历，因此周六凌晨可属于周五交易日，周一凌晨属于周日。
 
-交易日历请求 fin-data `GET /api/v1/tushare/{stock|hk|us}/trade-cal?start_date=YYYYMMDD&end_date=YYYYMMDD`，读取 items 中匹配日期的 is_open。进程内按 `(market,date)` 缓存，最长 24 小时；每次查询清除早于昨天的日期，保留跨日美股需要的前一天。HTTP 超时 3 秒；接口失败、空数据或格式无效时记录日志，降级按对应交易日期的周一至周五判断，仍遵循盘中时段，失败结果仅缓存 60 秒再重试。
+交易日历直接读开放库：A 股 `trade_cal`，港股 `hk_tradecal`，美股 `us_tradecal`。查询当天 `cal_date` 与 `is_open`。贵金属 `GLOBAL` 不查日历。进程内按 `(market,date)` 缓存，最长 24 小时；每次查询清除早于昨天的日期，保留跨日美股需要的前一天。接口失败、空数据或格式无效时记录日志，降级按对应交易日期的周一至周五判断，仍遵循盘中时段，失败结果仅缓存 60 秒再重试。
 
 非交易时段返回 `ok=true,hit=false,reason="非交易时段，已跳过（A 股 09:30-11:30 / 13:00-15:00）"`（其他市场替换括号说明），不执行该 watch 脚本、不比较、不通知。轮询可更新 last_checked_at，继续遵守轮询间隔；不更新 last_fired_at/fire_count、不新增 signal_history、不占用命中冷却。完整工作流沿用 no_hit 收束行为。
 
