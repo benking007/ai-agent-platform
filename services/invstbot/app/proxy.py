@@ -551,7 +551,7 @@ async def quote_batch(
         description="逗号分隔的标的，如 sh600519,hk00700,usAAPL",
     ),
 ):
-    """实时报价。rt_k / rt_etf_k / rt_hk_k 走开放库；美股读 us_daily。外汇暂时仍读 fin-data。"""
+    """实时报价。股票走三张实时表，美股读 us_daily，贵金属读 rt_precious。外汇暂时仍读 fin-data。"""
     cleaned = symbols.strip()
     if not cleaned:
         raise HTTPException(status_code=400, detail="symbols 不能为空")
@@ -561,28 +561,34 @@ async def quote_batch(
     from .open_financedb import OpenFinanceDbError
     from .quotes import (
         classify_watchlist_symbols,
+        load_precious_quotes,
         load_us_daily_quotes,
         load_watchlist_open_quotes,
     )
 
-    realtime, us, pending = classify_watchlist_symbols(parts)
+    realtime, us, precious, pending = classify_watchlist_symbols(parts)
     rows: list = []
     items: list = []
-    if realtime:
-        try:
-            rows, mapped = await asyncio.to_thread(load_watchlist_open_quotes, realtime)
-        except OpenFinanceDbError as exc:
-            raise HTTPException(
-                status_code=exc.status or 502,
-                detail={"message": str(exc), "error_code": exc.error_code},
-            ) from exc
-        items.extend(mapped.values())
+    try:
+        if realtime:
+            opened_rows, mapped = await asyncio.to_thread(load_watchlist_open_quotes, realtime)
+            rows.extend(opened_rows)
+            items.extend(mapped.values())
+        if precious:
+            metal_rows, mapped = await asyncio.to_thread(load_precious_quotes, precious)
+            rows.extend(metal_rows)
+            items.extend(mapped.values())
+    except OpenFinanceDbError as exc:
+        raise HTTPException(
+            status_code=exc.status or 502,
+            detail={"message": str(exc), "error_code": exc.error_code},
+        ) from exc
     if us:
         us_quotes = await asyncio.to_thread(load_us_daily_quotes, us)
         items.extend(us_quotes.values())
     pending_payload = None
     if pending:
-        # 待金融库纳入：外汇没有实时表。其余对不上这三张实时表的标的暂时仍读 fin-data。
+        # 待金融库纳入：外汇没有实时表。其余对不上开放实时表的标的暂时仍读 fin-data。
         pending_payload = await _fin_data_get(
             "/api/v1/realtime/quotes",
             {"symbols": ",".join(pending)},

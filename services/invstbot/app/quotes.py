@@ -3,7 +3,8 @@
 
 A 股实时仍读 ``rt_k``。港股实时读 ``rt_hk_k``，场内 ETF 实时读 ``rt_etf_k``。
 美股没有实时表，现价和 52 周都读 ``us_daily``。港股 52 周读 ``hk_daily``，
-场内 ETF 52 周读 ``fund_daily``。外汇没有实时表，标成待金融库纳入，暂时仍读 fin-data。
+场内 ETF 52 周读 ``fund_daily``。贵金属 ``XAUUSD``、``XAGUSD``、``GC``、``AU9999``
+读 ``rt_precious``。外汇没有实时表，标成待金融库纳入，暂时仍读 fin-data。
 小数沿用上游字符串，不在这里转成 float。
 """
 from __future__ import annotations
@@ -190,10 +191,18 @@ _DAILY_FALLBACK = {
     "rt_etf_k": ("fund_daily", "pct_chg"),
     "rt_hk_k": ("hk_daily", "pct_chg"),
 }
+_PRECIOUS_CODES = frozenset({"XAUUSD", "XAGUSD", "GC", "AU9999"})
 
 
 def _is_us_quote_symbol(symbol: str) -> bool:
     return bool(re.fullmatch(r"us[A-Za-z][A-Za-z0-9.\-]*", (symbol or "").strip().lower()))
+
+
+def _precious_code(symbol: str) -> str | None:
+    code = (symbol or "").strip().upper()
+    if code in _PRECIOUS_CODES:
+        return code
+    return None
 
 
 def _is_fx_quote_symbol(symbol: str) -> bool:
@@ -234,14 +243,18 @@ def _hk_ts_code(symbol: str) -> str | None:
 
 def classify_watchlist_symbols(
     symbols: list[str],
-) -> tuple[list[str], list[str], list[str]]:
-    """开放实时、美股日线、仍要临时读 fin-data 的代码。"""
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """开放实时、美股日线、贵金属实时、仍要临时读 fin-data 的代码。"""
     realtime: list[str] = []
     us: list[str] = []
+    precious: list[str] = []
     pending: list[str] = []
     for symbol in symbols:
         text = (symbol or "").strip()
         if not text:
+            continue
+        if _precious_code(text):
+            precious.append(text)
             continue
         if _is_us_quote_symbol(text):
             us.append(text)
@@ -254,7 +267,7 @@ def classify_watchlist_symbols(
             realtime.append(text)
             continue
         pending.append(text)
-    return realtime, us, pending
+    return realtime, us, precious, pending
 
 
 def _latest_daily(client: OpenFinanceDbClient, dataset_id: str, code: str) -> dict | None:
@@ -374,6 +387,59 @@ def load_watchlist_open_quotes(symbols: list[str]) -> tuple[list[dict], dict[str
                 quotes[symbol.strip().lower()] = _quote_from_realtime(
                     symbol, row, dataset_id
                 )
+    return raw_rows, quotes
+
+
+def load_precious_quotes(symbols: list[str]) -> tuple[list[dict], dict[str, dict]]:
+    """贵金属读 ``rt_precious``。``stale`` 或缺失时当没有这行，不回退 fin-data。"""
+    client = OpenFinanceDbClient()
+    pairs = [
+        (symbol, code)
+        for symbol in symbols
+        if (code := _precious_code(symbol))
+    ]
+    if not pairs:
+        return [], {}
+    codes = list(dict.fromkeys(code for _, code in pairs))
+    raw_rows: list[dict] = []
+    by_code: dict[str, dict] = {}
+    missing: set[str] = set()
+    for offset in range(0, len(codes), 20):
+        body = _realtime_body(client, "rt_precious", codes[offset : offset + 20])
+        missing.update(body["missing"])
+        for row in body["rows"]:
+            if not isinstance(row, dict):
+                continue
+            raw_rows.append(row)
+            ts_code = str(row.get("ts_code") or "").upper()
+            if ts_code:
+                by_code[ts_code] = row
+    quotes: dict[str, dict] = {}
+    for symbol, code in pairs:
+        row = by_code.get(code)
+        if (
+            code in missing
+            or not isinstance(row, dict)
+            or row.get("stale") is True
+            or not _given(row.get("current_price"))
+        ):
+            continue
+        quotes[symbol.strip().lower()] = {
+            "symbol": symbol,
+            "last": row.get("current_price"),
+            "prev_close": row.get("last_close"),
+            "change": row.get("change"),
+            "change_percent": row.get("change_percent"),
+            "high": row.get("high"),
+            "low": row.get("low"),
+            "name": row.get("name"),
+            "time": (
+                row.get("source_time")
+                or row.get("collected_at")
+                or row.get("update_time")
+            ),
+            "quote_source": "open_financedb:rt_precious",
+        }
     return raw_rows, quotes
 
 
@@ -565,7 +631,7 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
                 partial = bool(opened.get("partial") or opened.get("failed_batches"))
                 qmap.update(opened.get("items_by_symbol") or {})
             if other:
-                realtime, us, pending = classify_watchlist_symbols(other)
+                realtime, us, precious, pending = classify_watchlist_symbols(other)
                 if realtime:
                     _rows, mapped = await asyncio.to_thread(
                         load_watchlist_open_quotes, realtime
@@ -573,8 +639,11 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
                     qmap.update(mapped)
                 if us:
                     qmap.update(await asyncio.to_thread(load_us_daily_quotes, us))
+                if precious:
+                    _rows, mapped = await asyncio.to_thread(load_precious_quotes, precious)
+                    qmap.update(mapped)
                 if pending:
-                    # 待金融库纳入：外汇没有实时表。对不上 rt_k、rt_etf_k、rt_hk_k 的标的暂时仍读 fin-data。
+                    # 待金融库纳入：外汇没有实时表。其余对不上开放实时表的标的暂时仍读 fin-data。
                     payload = await _proxy_get(
                         "/api/v1/realtime/quotes", {"symbols": ",".join(pending)}
                     )
