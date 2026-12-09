@@ -1106,6 +1106,382 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, [("rt_precious", ["XAUUSD"])])
         fin.assert_not_awaited()
 
+    async def test_a_share_000426_realtime_computes_decimal_change_pct_and_writes_quote_cache(self):
+        from decimal import Decimal
+        from app.quotes import _refresh_quotes_inner
+
+        def fake_rt(self, dataset_id, codes):
+            if dataset_id == "rt_k":
+                by_code = {
+                    "000426.SZ": {
+                        "ts_code": "000426.SZ",
+                        "name": "兴业银锡",
+                        "close": "21.53",
+                        "pre_close": "22.09",
+                        "open": "21.89",
+                        "high": "21.99",
+                        "low": "21.28",
+                        "source_time": "2026-12-09 15:00:00",
+                        "stale": False,
+                    },
+                    "600519.SH": {
+                        "ts_code": "600519.SH",
+                        "name": "贵州茅台",
+                        "close": "1530.00",
+                        "pre_close": "1500.00",
+                        "high": "1540.00",
+                        "low": "1495.00",
+                        "source_time": "2026-12-09 15:00:00",
+                        "stale": False,
+                    },
+                    "300750.SZ": {
+                        "ts_code": "300750.SZ",
+                        "name": "宁德时代",
+                        "close": "255.00",
+                        "pre_close": "250.00",
+                        "stale": False,
+                    },
+                    "688981.SH": {
+                        "ts_code": "688981.SH",
+                        "name": "中芯国际",
+                        "close": "99.00",
+                        "pre_close": "100.00",
+                        "stale": False,
+                    },
+                    "920001.BJ": {
+                        "ts_code": "920001.BJ",
+                        "name": "北交示例",
+                        "close": "11.00",
+                        "pre_close": "10.00",
+                        "stale": False,
+                    },
+                }
+                return {
+                    "rows": [by_code[c] for c in codes if c in by_code],
+                    "missing_codes": [],
+                }
+            if dataset_id == "rt_hk_k":
+                return {
+                    "rows": [
+                        {
+                            "ts_code": "00100.HK",
+                            "name": "MINIMAX-W",
+                            "close": "177.00",
+                            "pre_close": "170.00",
+                            "source_time": "2026-12-09 16:00:00",
+                            "stale": False,
+                        }
+                    ],
+                    "missing_codes": [],
+                }
+            raise AssertionError(dataset_id)
+
+        upserted: dict[str, dict] = {}
+
+        class _DummyConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        def capture_upsert(_conn, row):
+            upserted[row["symbol"]] = dict(row)
+
+        items = [
+            {"id": 1, "symbol": "000426", "name": "兴业银锡", "type": "stock", "market": "CN"},
+            {"id": 2, "symbol": "600519", "name": "贵州茅台", "type": "stock", "market": "CN"},
+            {"id": 3, "symbol": "300750", "name": "宁德时代", "type": "stock", "market": "CN"},
+            {"id": 4, "symbol": "688981", "name": "中芯国际", "type": "stock", "market": "CN"},
+            {"id": 5, "symbol": "920001", "name": "北交示例", "type": "stock", "market": "CN", "exchange": "BJ"},
+            {"id": 6, "symbol": "00100", "name": "MINIMAX-W", "type": "hk", "market": "HK"},
+        ]
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.open_financedb.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch(
+                "app.open_financedb.OpenFinanceDbClient.get_rows",
+                new=Mock(side_effect=AssertionError("fresh rt_k should not query daily")),
+            ),
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.quotes.get_conn", return_value=_DummyConn()),
+            patch("app.quotes.upsert_quote_row", side_effect=capture_upsert),
+        ):
+            stats = await _refresh_quotes_inner(items, with_52w=False, rate_limit_52w=False)
+
+        self.assertEqual(stats["refreshed"], 6)
+        self.assertEqual(stats["failed"], 0)
+        proxied.assert_not_awaited()
+
+        row_000426 = upserted["000426"]
+        self.assertEqual(row_000426["price"], "21.53")
+        self.assertEqual(row_000426["change"], "-0.56")
+        self.assertIsNotNone(row_000426["change_pct"])
+        self.assertEqual(
+            Decimal(row_000426["change_pct"]).quantize(Decimal("0.01")),
+            Decimal("-2.54"),
+        )
+        self.assertEqual(upserted["600519"]["change_pct"], "2")
+        self.assertEqual(upserted["600519"]["change"], "30")
+        self.assertEqual(upserted["300750"]["change_pct"], "2")
+        self.assertEqual(upserted["688981"]["change_pct"], "-1")
+        self.assertEqual(upserted["920001"]["change_pct"], "10")
+        self.assertEqual(
+            Decimal(upserted["00100"]["change_pct"]).quantize(Decimal("0.01")),
+            Decimal("4.12"),
+        )
+
+    async def test_a_share_stale_or_missing_rt_k_falls_back_to_daily_change_pct(self):
+        from app.open_financedb import DatasetRows
+
+        daily_calls: list[tuple[str, str | None, int]] = []
+        rt_datasets: list[str] = []
+
+        def fake_rt(_client, dataset_id, codes):
+            rt_datasets.append(dataset_id)
+            return {
+                "rows": [
+                    {
+                        "ts_code": "000426.SZ",
+                        "name": "兴业银锡",
+                        "close": "21.53",
+                        "pre_close": "22.09",
+                        "stale": True,
+                    },
+                    {
+                        "ts_code": "300750.SZ",
+                        "name": "宁德时代",
+                        "close": "255.00",
+                        "pre_close": "250.00",
+                        "stale": True,
+                    },
+                ],
+                "missing_codes": ["600519.SH"],
+            }
+
+        def fake_rows(_client, dataset_id, *, code=None, start=None, end=None, cursor=None, limit=100):
+            daily_calls.append((dataset_id, code, limit))
+            if code == "000426.SZ":
+                return DatasetRows(
+                    dataset_id="daily",
+                    rows=[
+                        {
+                            "ts_code": "000426.SZ",
+                            "trade_date": "20261209",
+                            "close": "21.53",
+                            "pre_close": "22.09",
+                            "pct_chg": "-2.5351",
+                        }
+                    ],
+                    fields=(),
+                    next_cursor=None,
+                    page_count=1,
+                    raw={},
+                )
+            if code == "600519.SH":
+                return DatasetRows(
+                    dataset_id="daily",
+                    rows=[
+                        {
+                            "ts_code": "600519.SH",
+                            "trade_date": "20261209",
+                            "close": "1515.00",
+                            "pre_close": "1500.00",
+                            "pct_chg": None,
+                        }
+                    ],
+                    fields=(),
+                    next_cursor=None,
+                    page_count=1,
+                    raw={},
+                )
+            return DatasetRows(
+                dataset_id="daily",
+                rows=[],
+                fields=(),
+                next_cursor=None,
+                page_count=0,
+                raw={},
+            )
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.open_financedb.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch("app.open_financedb.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
+        ):
+            got = await fetch_realtime_map(["sz000426", "sh600519", "sz300750"])
+
+        proxied.assert_not_awaited()
+        self.assertEqual(rt_datasets, ["rt_k"])
+        self.assertTrue(all(ds == "daily" and lim <= 1000 for ds, _c, lim in daily_calls))
+        self.assertEqual(got["sz000426"]["last"], "21.53")
+        self.assertEqual(got["sz000426"]["change_percent"], "-2.5351")
+        self.assertEqual(got["sz000426"]["change"], "-0.56")
+        self.assertEqual(got["sz000426"]["quote_source"], "open_financedb:daily")
+        self.assertEqual(got["sh600519"]["last"], "1515.00")
+        self.assertEqual(got["sh600519"]["change_percent"], "1")
+        self.assertEqual(got["sh600519"]["change"], "15")
+        self.assertEqual(got["sz300750"]["last"], "255.00")
+        self.assertEqual(got["sz300750"]["change_percent"], "2")
+
+    async def test_all_watchlist_categories_return_change_pct(self):
+        from datetime import datetime, timezone
+        from app.open_financedb import DatasetRows
+        from app.quotes import _row_from_quote
+        import app.quotes as quotes
+
+        fresh_ts = datetime.now(timezone.utc).isoformat()
+
+        def fake_rt(_client, dataset_id, codes):
+            if dataset_id == "rt_k":
+                rows = []
+                if "000426.SZ" in codes:
+                    rows.append(
+                        {"ts_code": "000426.SZ", "close": "21.53", "pre_close": "22.09", "stale": False}
+                    )
+                if "920047.BJ" in codes:
+                    rows.append(
+                        {"ts_code": "920047.BJ", "close": "10.50", "pre_close": "10.00", "stale": False}
+                    )
+                return {"rows": rows, "missing_codes": []}
+            if dataset_id == "rt_etf_k":
+                return {
+                    "rows": [{"ts_code": "510300.SH", "close": "4.04", "pre_close": "4.00", "stale": False}],
+                    "missing_codes": [],
+                }
+            if dataset_id == "rt_cb_k":
+                return {"rows": [], "missing_codes": ["113001.SH"]}
+            if dataset_id == "rt_hk_k":
+                return {
+                    "rows": [{"ts_code": "00100.HK", "close": "177.00", "pre_close": "170.00", "stale": False}],
+                    "missing_codes": [],
+                }
+            if dataset_id == "rt_us_k":
+                return {
+                    "rows": [{"ts_code": "AAPL", "close": "204.00", "pre_close": "200.00", "stale": False}],
+                    "missing_codes": [],
+                }
+            if dataset_id == "rt_precious":
+                return {
+                    "rows": [
+                        {
+                            "ts_code": "XAUUSD",
+                            "current_price": "2626.00",
+                            "last_close": "2600.00",
+                            "change_percent": None,
+                            "stale": False,
+                        }
+                    ],
+                    "missing_codes": [],
+                }
+            if dataset_id == "rt_idx_k":
+                return {
+                    "rows": [{"ts_code": "000001.SH", "close": "3333.00", "pre_close": "3300.00", "stale": False}],
+                    "missing_codes": [],
+                }
+            if dataset_id == "rt_sw_k":
+                return {
+                    "rows": [
+                        {
+                            "ts_code": "801010.SI",
+                            "close": "2060.00",
+                            "pre_close": "2000.00",
+                            "trade_time": "2026-12-09 15:00:00",
+                            "stale": False,
+                        }
+                    ],
+                    "missing_codes": [],
+                }
+            if dataset_id == "rt_global_idx":
+                return {
+                    "rows": [
+                        {
+                            "ts_code": "HSI",
+                            "close": "20200",
+                            "pre_close": "20000",
+                            "collected_at": fresh_ts,
+                            "stale": False,
+                        }
+                    ],
+                    "missing_codes": [],
+                }
+            raise AssertionError(dataset_id)
+
+        def fake_rows(_client, dataset_id, *, code=None, start=None, end=None, cursor=None, limit=100):
+            if dataset_id == "bse_mapping":
+                return DatasetRows(
+                    dataset_id="bse_mapping",
+                    rows=[{"o_code": "430047.BJ", "n_code": "920047.BJ"}],
+                    fields=(),
+                    next_cursor=None,
+                    page_count=1,
+                    raw={},
+                )
+            if dataset_id == "cb_daily":
+                return DatasetRows(
+                    dataset_id="cb_daily",
+                    rows=[
+                        {
+                            "ts_code": "113001.SH",
+                            "trade_date": "20261209",
+                            "close": "121.20",
+                            "pre_close": "120.00",
+                            "pct_chg": "1.00",
+                        }
+                    ],
+                    fields=(),
+                    next_cursor=None,
+                    page_count=1,
+                    raw={},
+                )
+            return DatasetRows(
+                dataset_id=dataset_id,
+                rows=[],
+                fields=(),
+                next_cursor=None,
+                page_count=0,
+                raw={},
+            )
+
+        symbols = [
+            "sz000426",
+            "bj430047",
+            "sh510300",
+            "sh113001",
+            "hk00100",
+            "usAAPL",
+            "XAUUSD",
+            "sh000001",
+            "801010.SI",
+            "hkHSI",
+        ]
+        quotes._BSE_MAP = None
+        try:
+            with (
+                patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+                patch("app.open_financedb.OpenFinanceDbClient.get_realtime", new=fake_rt),
+                patch("app.open_financedb.OpenFinanceDbClient.get_rows", new=fake_rows),
+                patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
+            ):
+                got = await fetch_realtime_map(symbols)
+        finally:
+            quotes._BSE_MAP = None
+
+        proxied.assert_not_awaited()
+        for sym in symbols:
+            key = sym.lower()
+            self.assertIn(key, got, sym)
+            row = _row_from_quote({"id": 1, "symbol": sym}, got[key], None, None)
+            self.assertIsNotNone(row["price"], sym)
+            self.assertIsNotNone(row["change_pct"], sym)
+        self.assertEqual(got["xauusd"]["change_percent"], "1")
+        self.assertEqual(got["sh113001"]["change_percent"], "1.00")
+        self.assertEqual(got["bj430047"]["change_percent"], "5")
+        self.assertEqual(got["801010.si"]["time"], "2026-12-09 15:00:00")
+        self.assertEqual(got["hkhsi"]["change_percent"], "1")
+
 
 if __name__ == "__main__":
     unittest.main()
