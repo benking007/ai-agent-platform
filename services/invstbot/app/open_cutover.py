@@ -10,10 +10,11 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from .a_share_open import a_share_equity_open_code
-from .open_financedb import OpenFinanceDbClient
+from .open_financedb import OpenFinanceDbClient, OpenFinanceDbError
 
 _ROUTES_PATH = Path(__file__).with_name("open_dataset_routes.json")
 _CODE_KEYS = ("code", "ts_code", "symbol", "symbols", "tsCode")
@@ -120,15 +121,15 @@ def _first(params: dict[str, Any], names: tuple[str, ...]) -> str:
     return ""
 
 
-def _limit(value: Any) -> int:
+def _row_budget(value: Any) -> int:
+    """调用方要的总行数。单页仍不得超过 1000，多出来的用游标接着读。"""
     if isinstance(value, bool) or value is None or value == "":
         return 20
-    if isinstance(value, int) and 1 <= value <= 1000:
-        return value
+    number = value
     if isinstance(value, str) and value.isdigit():
         number = int(value)
-        if 1 <= number <= 1000:
-            return number
+    if isinstance(number, int) and number >= 1:
+        return number
     return 20
 
 
@@ -198,6 +199,10 @@ def _page_payload(dataset_id: str, page: Any, params: dict[str, Any]) -> dict[st
     }
 
 
+_ROW_PAGE = 1000
+_CURSOR_RESTARTS = 3
+
+
 def _read_dataset(
     dataset_id: str,
     params: dict[str, Any],
@@ -208,20 +213,168 @@ def _read_dataset(
     fields = params.get("fields")
     if fields is not None and not isinstance(fields, str):
         fields = None
-    page = _client(client).get_rows(
+    wanted = _row_budget(params.get("limit", params.get("page_size")))
+    http = _client(client)
+    collected: list[dict[str, Any]] = []
+    page_fields: list[str] = []
+    next_cursor: str | None = None
+    page_count: int | None = None
+    for _attempt in range(_CURSOR_RESTARTS + 1):
+        collected = []
+        page_fields = []
+        next_cursor = None
+        page_count = None
+        cursor: str | None = None
+        try:
+            while len(collected) < wanted:
+                page_limit = min(_ROW_PAGE, wanted - len(collected))
+                page = http.get_rows(
+                    dataset_id,
+                    code=code,
+                    start=start,
+                    end=end,
+                    fields=fields,
+                    cursor=cursor,
+                    limit=page_limit,
+                )
+                collected.extend(row for row in page.rows if isinstance(row, dict))
+                if not page_fields:
+                    page_fields = list(page.fields)
+                if page.page_count is not None:
+                    page_count = page.page_count
+                next_cursor = page.next_cursor
+                if not page.next_cursor or not page.rows or len(collected) >= wanted:
+                    if len(collected) < wanted:
+                        next_cursor = None
+                    break
+                cursor = page.next_cursor
+            break
+        except OpenFinanceDbError as exc:
+            # 游标过期时丢掉已经读到的半截，从头再读。第一页没有游标，409 照样抛出。
+            if exc.status == 409 and cursor:
+                continue
+            raise
+    else:
+        raise OpenFinanceDbError("cursor expired", status=409, error_code="cursor_expired")
+    return _page_payload(
         dataset_id,
-        code=code,
-        start=start,
-        end=end,
-        fields=fields,
-        limit=_limit(params.get("limit", params.get("page_size"))),
+        SimpleNamespace(
+            rows=collected,
+            fields=page_fields,
+            next_cursor=next_cursor,
+            page_count=page_count,
+        ),
+        params,
     )
-    return _page_payload(dataset_id, page, params)
 
 
 def _split_symbols(params: dict[str, Any]) -> list[str]:
     raw = _first(params, ("symbols", "symbol", "codes", "code", "ts_code", "products"))
     return [part.strip() for part in raw.replace("，", ",").split(",") if part.strip()]
+
+
+def _listed_market_code(raw: str) -> tuple[str, str] | None:
+    """带市场的 A 股代码。``000`` 前缀在沪市是指数，在深市是股票，不能只看数字。"""
+    text = raw.strip()
+    low = text.lower()
+    upper = text.upper()
+    market = ""
+    body = text
+    if low.startswith(("sh", "sz", "bj")) and len(low) > 2 and low[2].isdigit():
+        market = {"sh": "SH", "sz": "SZ", "bj": "BJ"}[low[:2]]
+        body = text[2:]
+    elif upper.endswith((".SH", ".SZ", ".BJ")):
+        market = upper[-2:]
+        body = upper[:-3]
+    else:
+        return None
+    digits = "".join(ch for ch in body if ch.isdigit())
+    if len(digits) < 6:
+        return None
+    digits = digits[-6:]
+    return market, f"{digits}.{market}"
+
+
+def _cn_realtime_dataset(market: str, code: str) -> str | None:
+    """交易所实时表。通达信、同花顺、B 股、逆回购和北交所旧代码不在这里。"""
+    digits = code.split(".", 1)[0]
+    # 880/881 是板块指数，不在 rt_idx_k。日线后缀这次没核对，不猜 tdx_daily / ths_daily。
+    if digits.startswith(("880", "881")):
+        return None
+    # B 股和国债逆回购没有实时表。逆回购日线另读 repo_daily。
+    if market == "SH" and digits.startswith(("900", "204")):
+        return None
+    if market == "SZ" and digits.startswith(("200", "13")):
+        return None
+    if market == "SH" and digits.startswith("000"):
+        return "rt_idx_k"
+    if digits.startswith("399"):
+        return "rt_idx_k"
+    # 50/52/508 和 18 先试 rt_etf_k。508 含在 50 里。没有快照再退 fund_daily。
+    if digits.startswith(("50", "51", "52", "56", "58", "15", "16", "18")):
+        return "rt_etf_k"
+    if digits.startswith(("11", "12")):
+        return "rt_cb_k"
+    if market == "SZ" and digits.startswith(("00", "30")):
+        return "rt_k"
+    if market == "SH" and digits.startswith(("60", "68", "69")):
+        return "rt_k"
+    # 北交所实时只收 9 开头。4/8 是旧代码，先用 bse_mapping 换成 n_code。
+    if market == "BJ" and digits.startswith("9"):
+        return "rt_k"
+    return None
+
+
+def is_repo_symbol(symbol: str) -> bool:
+    """国债逆回购。日线读 repo_daily，不打实时。"""
+    listed = _listed_market_code(symbol)
+    if listed is None:
+        return False
+    market, code = listed
+    digits = code.split(".", 1)[0]
+    if market == "SH" and digits.startswith("204"):
+        return True
+    return market == "SZ" and digits.startswith("13")
+
+
+def no_realtime_symbol(symbol: str) -> bool:
+    """B 股和国债逆回购不打实时，也不再转给 fin-data。"""
+    listed = _listed_market_code(symbol)
+    if listed is None:
+        equity = a_share_equity_open_code(symbol)
+        if not equity or "." not in equity:
+            return False
+        digits, market = equity.split(".", 1)
+        listed = (market, equity)
+    market, code = listed
+    return _cn_realtime_dataset(market, code) is None and _blocked_cash_code(market, code)
+
+
+def _blocked_cash_code(market: str, code: str) -> bool:
+    digits = code.split(".", 1)[0]
+    if market == "SH" and digits.startswith(("900", "204")):
+        return True
+    return market == "SZ" and digits.startswith(("200", "13"))
+
+
+def bse_old_ts_code(symbol: str) -> str | None:
+    """北交所旧代码。新的 9 开头不在这里。申万 ``.SI`` 不是北交所。"""
+    if (symbol or "").strip().upper().endswith(".SI"):
+        return None
+    listed = _listed_market_code(symbol)
+    if listed is None:
+        equity = a_share_equity_open_code(symbol)
+        if not equity or not equity.endswith(".BJ"):
+            return None
+        digits = equity.split(".", 1)[0]
+        if digits[:1] not in {"4", "8"}:
+            return None
+        return equity
+    market, code = listed
+    digits = code.split(".", 1)[0]
+    if market == "BJ" and digits[:1] in {"4", "8"}:
+        return code
+    return None
 
 
 def _realtime_target(symbol: str) -> tuple[str, str] | None:
@@ -234,29 +387,21 @@ def _realtime_target(symbol: str) -> tuple[str, str] | None:
         return None
     if low.startswith("us") and re.fullmatch(r"us[A-Za-z0-9.\-]+", low):
         return None
-    if low.startswith(("sh", "sz", "bj")) and low[2:3].isdigit():
-        suffix = {"sh": "SH", "sz": "SZ", "bj": "BJ"}[low[:2]]
-        digits = "".join(ch for ch in raw[2:] if ch.isdigit())[-6:]
-        if len(digits) < 6:
-            return None
-        code = f"{digits}.{suffix}"
-        if digits.startswith(("000", "399", "880", "881")):
-            return "rt_idx_k", code
-        if digits.startswith(("51", "56", "58", "15", "16")):
-            return "rt_etf_k", code
-        if digits.startswith(("11", "12")):
-            return "rt_cb_k", code
+    upper = raw.upper()
+    if upper.endswith(".SI"):
+        return "rt_sw_k", upper
+    listed = _listed_market_code(raw)
+    if listed:
+        market, code = listed
+        dataset_id = _cn_realtime_dataset(market, code)
+        if dataset_id:
+            return dataset_id, code
     equity = a_share_equity_open_code(raw)
     if equity:
-        head = equity.split(".", 1)[0]
-        if head.startswith(("51", "56", "58", "15", "16")):
-            return "rt_etf_k", equity
-        if head.startswith(("11", "12")):
-            return "rt_cb_k", equity
-        if head.startswith(("000", "399", "88")):
-            return "rt_idx_k", equity
-        return "rt_k", equity
-    upper = raw.upper()
+        market = equity.split(".", 1)[1]
+        dataset_id = _cn_realtime_dataset(market, equity)
+        if dataset_id:
+            return dataset_id, equity
     if upper in _SGE_CODES or upper.startswith("AU"):
         return None
     return None

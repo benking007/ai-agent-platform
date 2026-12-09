@@ -1,14 +1,23 @@
 # -*- coding: utf-8 -*-
-"""自选行情：读/写 quote_cache，异步刷新腾讯实时价 + A 股 52 周高低。"""
+"""自选行情：读/写 quote_cache。
+
+A 股实时仍读 ``rt_k``。港股实时读 ``rt_hk_k``，场内 ETF 实时读 ``rt_etf_k``。
+美股没有实时表，现价和 52 周都读 ``us_daily``。港股 52 周读 ``hk_daily``，
+场内 ETF 52 周读 ``fund_daily``。贵金属 ``XAUUSD``、``XAGUSD``、``GC``、``AU9999``
+读 ``rt_precious``。自选不读外汇，六个字母的代码也不再拿去拉行情。
+小数沿用上游字符串，不在这里转成 float。
+"""
 from __future__ import annotations
 
 import asyncio
 import contextvars
 import logging
 import math
+import re
 import time
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable
 
 from .a_share_open import (
@@ -18,7 +27,8 @@ from .a_share_open import (
 )
 from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .db import get_conn
-from .open_financedb import OpenFinanceDbError
+from .open_cutover import _realtime_target, bse_old_ts_code, no_realtime_symbol
+from .open_financedb import OpenFinanceDbClient, OpenFinanceDbError
 from .proxy import _proxy_get
 
 logger = logging.getLogger(__name__)
@@ -134,6 +144,435 @@ def _num(value: Any) -> float | None:
     return n
 
 
+def _as_stored(value: Any) -> Any:
+    """留给 quote_cache 的原值。字符串小数不转 float。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _decimal(value: Any) -> Decimal | None:
+    if isinstance(value, bool) or value is None or value == "":
+        return None
+    try:
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                return None
+            number = Decimal(str(value))
+        else:
+            number = Decimal(str(value).strip())
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return number if number.is_finite() else None
+
+
+def _change_text(close: Any, prev: Any) -> str | None:
+    left, right = _decimal(close), _decimal(prev)
+    if left is None or right is None or right == 0:
+        return None
+    text = format((left / right - Decimal(1)) * Decimal(100), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _given(value: Any) -> bool:
+    return value is not None and value != ""
+
+
+_DAILY_FALLBACK = {
+    "rt_k": ("daily", "pct_chg"),
+    "rt_etf_k": ("fund_daily", "pct_chg"),
+    "rt_hk_k": ("hk_daily", "pct_chg"),
+    # 交易所指数和申万指数还没按用户授权发布时，实时接口是 404。退日线，不退 fin-data。
+    "rt_idx_k": ("index_daily", "pct_chg"),
+    "rt_sw_k": ("sw_daily", "pct_change"),
+}
+_BSE_MAP: dict[str, str] | None = None
+_INDEX_GLOBAL_CODES = frozenset({"NDX", "SPX", "HSI"})
+_PRECIOUS_CODES = frozenset({"XAUUSD", "XAGUSD", "GC", "AU9999"})
+# us_daily 没有这些指数。金融库指定指数表之前，不向 us_daily 要它们。
+_US_INDEX_TICKERS = frozenset({
+    "NDX",
+    "SPX",
+    "DJI",
+    "DJIA",
+    "IXIC",
+    "RUT",
+    "VIX",
+    "SOX",
+    "COMP",
+    "GSPC",
+    "INDU",
+    "NYA",
+    "OEX",
+    "MID",
+    "INX",
+})
+
+
+def _is_us_quote_symbol(symbol: str) -> bool:
+    """自选美股是小写 ``us`` 前缀加代码，例如 ``usAAPL``。``USDCNY`` 这种六个字母不是美股。"""
+    return bool(re.fullmatch(r"us[A-Za-z][A-Za-z0-9.\-]*", (symbol or "").strip()))
+
+
+def _us_ticker(symbol: str) -> str:
+    raw = (symbol or "").strip()
+    if raw.lower().startswith("us") and len(raw) > 2 and raw[2].isalpha():
+        raw = raw[2:]
+    body = raw.upper().split(".", 1)[0]
+    if body.startswith("^"):
+        body = body[1:]
+    return body
+
+
+def is_us_index_symbol(symbol: str) -> bool:
+    """美股指数没有 ``us_daily`` 行。``usNDX``、``NDX`` 都算。"""
+    return _us_ticker(symbol) in _US_INDEX_TICKERS
+
+
+def _precious_code(symbol: str) -> str | None:
+    code = (symbol or "").strip().upper()
+    if code in _PRECIOUS_CODES:
+        return code
+    return None
+
+
+def _is_fx_quote_symbol(symbol: str) -> bool:
+    """自选不读这些代码。识别出来后直接跳过，不请求 fin-data。"""
+    raw = (symbol or "").strip()
+    if not raw or _is_us_quote_symbol(raw):
+        return False
+    low = raw.lower()
+    upper = raw.upper()
+    if low.startswith(("fx", "wh")):
+        return True
+    if upper.endswith((".FX", ".FXCM")):
+        return True
+    body = upper.split(".", 1)[0]
+    return bool(re.fullmatch(r"[A-Z]{6}", body))
+
+
+def _us_daily_code(symbol: str) -> str:
+    raw = (symbol or "").strip()
+    if raw.lower().startswith("us") and len(raw) > 2 and raw[2].isalpha():
+        raw = raw[2:]
+    return raw.upper()
+
+
+def _hk_ts_code(symbol: str) -> str | None:
+    text = (symbol or "").strip()
+    probe = text
+    if not (text.lower().startswith("hk") or text.upper().endswith(".HK")):
+        probe = f"hk{text}"
+    target = _realtime_target(probe)
+    if target and target[0] == "rt_hk_k":
+        return target[1]
+    digits = "".join(ch for ch in text if ch.isdigit())
+    if not digits:
+        return None
+    return f"{digits[-5:].zfill(5)}.HK"
+
+
+def _bse_n_code(client: OpenFinanceDbClient, old_code: str) -> str | None:
+    """北交所旧代码换成现行代码。全表缓存在进程里，不按旧代码过滤。"""
+    global _BSE_MAP
+    if _BSE_MAP is None:
+        mapping: dict[str, str] = {}
+        cursor: str | None = None
+        restarts = 0
+        while True:
+            try:
+                page = client.get_rows("bse_mapping", cursor=cursor, limit=1000)
+            except OpenFinanceDbError as exc:
+                if exc.status == 409 and cursor and restarts < 3:
+                    restarts += 1
+                    cursor = None
+                    mapping.clear()
+                    continue
+                mapping = {}
+                break
+            for row in page.rows:
+                if not isinstance(row, dict):
+                    continue
+                old = str(row.get("o_code") or "").strip().upper()
+                new = str(row.get("n_code") or "").strip().upper()
+                if not old or not new:
+                    continue
+                mapping[old] = new
+                mapping[old.split(".", 1)[0]] = new
+            if not page.next_cursor or not page.rows:
+                break
+            cursor = page.next_cursor
+        _BSE_MAP = mapping
+    key = old_code.strip().upper()
+    return _BSE_MAP.get(key) or _BSE_MAP.get(key.split(".", 1)[0])
+
+
+def global_index_code(symbol: str) -> str | None:
+    """基金估算里已经写明过渡读法的指数。只认 NDX、SPX、HSI。"""
+    raw = (symbol or "").strip()
+    body = raw
+    low = raw.lower()
+    if low.startswith(("us", "hk")) and len(raw) > 2 and raw[2].isalpha():
+        body = raw[2:]
+    code = body.upper().split(".", 1)[0]
+    if code in _INDEX_GLOBAL_CODES:
+        return code
+    return None
+
+
+def load_index_global_quote(symbol: str) -> dict | None:
+    """``index_global`` 的最新一行。读不到就缺着，NDX 不换成 IXIC。"""
+    code = global_index_code(symbol)
+    if code is None:
+        return None
+    row = _latest_daily(OpenFinanceDbClient(), "index_global", code)
+    if row is None:
+        return None
+    return _quote_from_daily(symbol, row, "pct_chg", "open_financedb:index_global")
+
+
+def classify_watchlist_symbols(
+    symbols: list[str],
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """开放实时、美股日线、贵金属实时、其余仍读 fin-data 的代码。外汇不在其中。"""
+    realtime: list[str] = []
+    us: list[str] = []
+    precious: list[str] = []
+    pending: list[str] = []
+    for symbol in symbols:
+        text = (symbol or "").strip()
+        if not text:
+            continue
+        if _precious_code(text):
+            precious.append(text)
+            continue
+        if _is_fx_quote_symbol(text):
+            continue
+        if no_realtime_symbol(text):
+            continue
+        if bse_old_ts_code(text):
+            realtime.append(text)
+            continue
+        if _is_us_quote_symbol(text):
+            if is_us_index_symbol(text):
+                pending.append(text)
+                continue
+            us.append(text)
+            continue
+        if _realtime_target(text):
+            realtime.append(text)
+            continue
+        pending.append(text)
+    return realtime, us, precious, pending
+
+
+def _latest_daily(client: OpenFinanceDbClient, dataset_id: str, code: str) -> dict | None:
+    try:
+        page = client.get_rows(dataset_id, code=code, limit=1)
+    except OpenFinanceDbError:
+        return None
+    rows = [row for row in page.rows if isinstance(row, dict)]
+    if not rows:
+        return None
+    return max(rows, key=lambda row: str(row.get("trade_date") or ""))
+
+
+def _daily_window(dataset_id: str, code: str, start: str, end: str) -> list[dict]:
+    page = OpenFinanceDbClient().get_rows(
+        dataset_id, code=code, start=start, end=end, limit=250
+    )
+    rows = [row for row in page.rows if isinstance(row, dict)]
+    rows.sort(key=lambda row: str(row.get("trade_date") or ""))
+    return rows[-250:]
+
+
+def _quote_from_realtime(symbol: str, row: dict, dataset_id: str) -> dict:
+    close = row.get("close")
+    prev = row.get("pre_close")
+    return {
+        "symbol": symbol,
+        "last": close,
+        "prev_close": prev,
+        "change": None,
+        "change_percent": _change_text(close, prev),
+        "high": row.get("high"),
+        "low": row.get("low"),
+        "name": row.get("name"),
+        "time": row.get("source_time") or row.get("collected_at"),
+        "quote_source": f"open_financedb:{dataset_id}",
+    }
+
+
+def _quote_from_daily(symbol: str, row: dict, pct_field: str, source: str) -> dict:
+    pct = row.get(pct_field)
+    if not _given(pct):
+        pct = _change_text(row.get("close"), row.get("pre_close"))
+    return {
+        "symbol": symbol,
+        "last": row.get("close"),
+        "prev_close": row.get("pre_close"),
+        "change": None,
+        "change_percent": pct,
+        "high": row.get("high"),
+        "low": row.get("low"),
+        "name": row.get("name"),
+        "time": row.get("trade_date"),
+        "quote_source": source,
+    }
+
+
+def _realtime_body(client: OpenFinanceDbClient, dataset_id: str, codes: list[str]) -> dict:
+    try:
+        body = client.get_realtime(dataset_id, codes)
+    except OpenFinanceDbError as exc:
+        # 404：这张实时表还没对当前调用方发布。申万和交易所指数改读日线。
+        if exc.status in (404, 503) or exc.error_code == "realtime_unavailable":
+            return {"rows": [], "missing": [code.upper() for code in codes]}
+        raise
+    if not isinstance(body, dict):
+        return {"rows": [], "missing": [code.upper() for code in codes]}
+    missing = [
+        str(item).strip().upper()
+        for item in (body.get("missing_codes") or [])
+        if str(item).strip()
+    ]
+    rows = body.get("rows") if isinstance(body.get("rows"), list) else []
+    return {"rows": rows, "missing": missing}
+
+
+def load_watchlist_open_quotes(symbols: list[str]) -> tuple[list[dict], dict[str, dict]]:
+    """把能对上实时表的代码读成自选报价。``rt_k`` / ``rt_etf_k`` / ``rt_hk_k`` 缺失时退回日线。"""
+    client = OpenFinanceDbClient()
+    grouped: dict[str, list[tuple[str, str]]] = {}
+    for symbol in symbols:
+        old = bse_old_ts_code(symbol)
+        if old:
+            mapped = _bse_n_code(client, old)
+            if not mapped:
+                continue
+            grouped.setdefault("rt_k", []).append((symbol, mapped))
+            continue
+        target = _realtime_target(symbol)
+        if not target:
+            continue
+        dataset_id, code = target
+        grouped.setdefault(dataset_id, []).append((symbol, code))
+    raw_rows: list[dict] = []
+    quotes: dict[str, dict] = {}
+    for dataset_id, pairs in grouped.items():
+        codes = list(dict.fromkeys(code for _, code in pairs))
+        by_code: dict[str, dict] = {}
+        missing: set[str] = set()
+        for offset in range(0, len(codes), 20):
+            body = _realtime_body(client, dataset_id, codes[offset : offset + 20])
+            missing.update(body["missing"])
+            for row in body["rows"]:
+                if not isinstance(row, dict):
+                    continue
+                raw_rows.append(row)
+                ts_code = str(row.get("ts_code") or "").upper()
+                if ts_code:
+                    by_code[ts_code] = row
+        for symbol, code in pairs:
+            row = by_code.get(code.upper())
+            stale = isinstance(row, dict) and row.get("stale") is True
+            incomplete = isinstance(row, dict) and not _given(row.get("close"))
+            if dataset_id in _DAILY_FALLBACK and (
+                code.upper() in missing or stale or incomplete
+            ):
+                daily_name, pct_field = _DAILY_FALLBACK[dataset_id]
+                daily = _latest_daily(client, daily_name, code)
+                if daily is not None:
+                    quotes[symbol.strip().lower()] = _quote_from_daily(
+                        symbol, daily, pct_field, f"open_financedb:{daily_name}"
+                    )
+                    continue
+            if isinstance(row, dict) and not stale and code.upper() not in missing:
+                quotes[symbol.strip().lower()] = _quote_from_realtime(
+                    symbol, row, dataset_id
+                )
+    return raw_rows, quotes
+
+
+def load_precious_quotes(symbols: list[str]) -> tuple[list[dict], dict[str, dict]]:
+    """贵金属读 ``rt_precious``。``stale`` 或缺失时当没有这行，不回退 fin-data。"""
+    client = OpenFinanceDbClient()
+    pairs = [
+        (symbol, code)
+        for symbol in symbols
+        if (code := _precious_code(symbol))
+    ]
+    if not pairs:
+        return [], {}
+    codes = list(dict.fromkeys(code for _, code in pairs))
+    raw_rows: list[dict] = []
+    by_code: dict[str, dict] = {}
+    missing: set[str] = set()
+    for offset in range(0, len(codes), 20):
+        body = _realtime_body(client, "rt_precious", codes[offset : offset + 20])
+        missing.update(body["missing"])
+        for row in body["rows"]:
+            if not isinstance(row, dict):
+                continue
+            raw_rows.append(row)
+            ts_code = str(row.get("ts_code") or "").upper()
+            if ts_code:
+                by_code[ts_code] = row
+    quotes: dict[str, dict] = {}
+    for symbol, code in pairs:
+        row = by_code.get(code)
+        if (
+            code in missing
+            or not isinstance(row, dict)
+            or row.get("stale") is True
+            or not _given(row.get("current_price"))
+        ):
+            continue
+        quotes[symbol.strip().lower()] = {
+            "symbol": symbol,
+            "last": row.get("current_price"),
+            "prev_close": row.get("last_close"),
+            "change": row.get("change"),
+            "change_percent": row.get("change_percent"),
+            "high": row.get("high"),
+            "low": row.get("low"),
+            "name": row.get("name"),
+            "date": row.get("date"),
+            "update_time": row.get("update_time"),
+            "time": (
+                row.get("source_time")
+                or row.get("collected_at")
+                or row.get("update_time")
+            ),
+            "quote_source": "open_financedb:rt_precious",
+        }
+    return raw_rows, quotes
+
+
+def load_us_daily_quotes(symbols: list[str]) -> dict[str, dict]:
+    """美股没有实时表。现价、涨跌幅和当日高低都取 ``us_daily`` 最新一行。"""
+    client = OpenFinanceDbClient()
+    out: dict[str, dict] = {}
+    for symbol in symbols:
+        if is_us_index_symbol(symbol):
+            continue
+        row = _latest_daily(client, "us_daily", _us_daily_code(symbol))
+        if row is None:
+            continue
+        out[symbol.strip().lower()] = _quote_from_daily(
+            symbol, row, "pct_change", "open_financedb:us_daily"
+        )
+    return out
+
+
 def _index_quotes(payload: Any) -> dict[str, dict]:
     raw = None
     if isinstance(payload, dict):
@@ -173,14 +612,14 @@ def upsert_quote_row(conn, row: dict) -> None:
             row["symbol"],
             row.get("item_id"),
             row.get("name"),
-            _num(row.get("price")),
-            _num(row.get("change")),
-            _num(row.get("change_pct")),
+            _as_stored(row.get("price")),
+            _as_stored(row.get("change")),
+            _as_stored(row.get("change_pct")),
             _num(row.get("market_cap")),
-            _num(row.get("day_high")),
-            _num(row.get("day_low")),
-            _num(row.get("high_52w")),
-            _num(row.get("low_52w")),
+            _as_stored(row.get("day_high")),
+            _as_stored(row.get("day_low")),
+            _as_stored(row.get("high_52w")),
+            _as_stored(row.get("low_52w")),
             row.get("updated_at") or now_iso(),
         ),
     )
@@ -296,7 +735,11 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
         return {}
     _QUOTE_DEGRADED.set(False)
     _QUOTE_PARTIAL.set(False)
-    a_share = [symbol for symbol in parts if a_share_equity_open_code(symbol)]
+    a_share = [
+        symbol
+        for symbol in parts
+        if a_share_equity_open_code(symbol) and bse_old_ts_code(symbol) is None
+    ]
     other = [symbol for symbol in parts if symbol not in a_share]
     last_exc: BaseException | None = None
     for attempt in range(1, _REALTIME_ATTEMPTS + 1):
@@ -308,18 +751,19 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
                 partial = bool(opened.get("partial") or opened.get("failed_batches"))
                 qmap.update(opened.get("items_by_symbol") or {})
             if other:
-                from .open_cutover import partition_realtime, read_legacy
-
-                opened_symbols, pending = partition_realtime(other)
-                if opened_symbols:
-                    opened = await asyncio.to_thread(
-                        read_legacy,
-                        "/api/v1/realtime/quotes",
-                        {"symbols": ",".join(opened_symbols)},
+                realtime, us, precious, pending = classify_watchlist_symbols(other)
+                if realtime:
+                    _rows, mapped = await asyncio.to_thread(
+                        load_watchlist_open_quotes, realtime
                     )
-                    qmap.update(_index_quotes(opened))
+                    qmap.update(mapped)
+                if us:
+                    qmap.update(await asyncio.to_thread(load_us_daily_quotes, us))
+                if precious:
+                    _rows, mapped = await asyncio.to_thread(load_precious_quotes, precious)
+                    qmap.update(mapped)
                 if pending:
-                    # 待金融库纳入：美股实时、外汇实时等公开库还没有对应实时表。
+                    # 待金融库上线：rt_global_idx、rt_us_k。对不上已开放实时表的标的仍读 fin-data。
                     payload = await _proxy_get(
                         "/api/v1/realtime/quotes", {"symbols": ",".join(pending)}
                     )
@@ -393,58 +837,52 @@ def _etf_ts_codes(symbol: str) -> list[str]:
     return [code for code in dict.fromkeys(codes) if code]
 
 
-def _extrema_hl(rows: list) -> tuple[float | None, float | None]:
-    highs: list[float] = []
-    lows: list[float] = []
+def _extrema_hl(rows: list):
+    highs = []
+    lows = []
     for row in rows[-250:]:
         if not isinstance(row, dict):
             continue
-        h = _num(row.get("high") or row.get("h"))
-        lo = _num(row.get("low") or row.get("l"))
-        if h is not None:
-            highs.append(h)
-        if lo is not None:
-            lows.append(lo)
+        high = row.get("high")
+        if high is None:
+            high = row.get("h")
+        low = row.get("low")
+        if low is None:
+            low = row.get("l")
+        if _decimal(high) is not None:
+            highs.append(high)
+        if _decimal(low) is not None:
+            lows.append(low)
     if not highs or not lows:
         return None, None
-    return max(highs), min(lows)
+    return max(highs, key=_decimal), min(lows, key=_decimal)
 
 
-async def _fetch_52w_etf_daily(
-    symbol: str, start: date, end: date
-) -> tuple[float | None, float | None]:
-    """本地 ETF 日线为空时，沿用既有 tushare etf/daily 兜底。"""
+async def _fetch_52w_etf_daily(symbol: str, start: date, end: date):
+    """场内 ETF 52 周读 ``fund_daily`` 的 high / low。"""
     codes = _etf_ts_codes(symbol)
+    window_start = start.strftime("%Y%m%d")
+    window_end = end.strftime("%Y%m%d")
     for i, ts_code in enumerate(codes):
         if i:
             await asyncio.sleep(1.5)
         try:
-            data = await _proxy_get(
-                "/api/v1/findata/etf/daily",
-                {
-                    "ts_code": ts_code,
-                    "start_date": start.strftime("%Y%m%d"),
-                    "end_date": end.strftime("%Y%m%d"),
-                    "limit": 250,
-                },
-                timeout=15,
+            rows = await asyncio.to_thread(
+                _daily_window, "fund_daily", ts_code, window_start, window_end
             )
-        except Exception as exc:  # noqa: BLE001 - 上游失败不阻断实时价
-            logger.info("52w etf daily skip %s: %s", ts_code, exc)
+        except OpenFinanceDbError as exc:
+            logger.info("52w fund_daily skip %s: %s", ts_code, exc)
             continue
-        items = data.get("items") if isinstance(data, dict) else None
-        if not isinstance(items, list) or not items:
-            continue
-        hi, lo = _extrema_hl(items)
+        hi, lo = _extrema_hl(rows)
         if hi is not None:
             return hi, lo
     return None, None
 
 
-async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = False) -> tuple[float | None, float | None]:
-    """52 周高低：A 股/港股/ETF 走本地日线；美股走 web/history。
+async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = False):
+    """52 周高低。A 股读 ``daily``，港股读 ``hk_daily``，场内 ETF 读 ``fund_daily``，美股读 ``us_daily``。
 
-    kind: stock（A股，默认）/ hk（港股）/ us（美股 web/history）/ fund（场内 ETF）。
+    kind: stock（A股，默认）/ hk（港股）/ us（美股日线）/ fund（场内 ETF）。
     1 小时 TTL 缓存复用（52w 是日线级数据，盘中不变），避免 3s 实时刷新反复打上游。
     rate_limit=True 时仅在缓存 miss（真正拉上游）前限速，命中缓存不 sleep（3s 轮询下不拖慢刷新）。
     """
@@ -484,39 +922,38 @@ async def fetch_52w(symbol: str, kind: str = "stock", *, rate_limit: bool = Fals
     return hi, lo
 
 
-_52W_DAILY_PATHS = {
-    "stock": "/api/v1/findata/stock/quote/daily",
-    "hk": "/api/v1/findata/hk/quote/daily",
-}
+async def _fetch_52w_open_daily(dataset_id: str, code: str, start: date, end: date):
+    return await asyncio.to_thread(
+        _daily_window,
+        dataset_id,
+        code,
+        start.strftime("%Y%m%d"),
+        end.strftime("%Y%m%d"),
+    )
 
 
-async def _fetch_52w_uncached(symbol: str, kind: str) -> tuple[float | None, float | None]:
+async def _fetch_52w_uncached(symbol: str, kind: str):
     end = date.today()
     start = end - timedelta(days=400)
     if kind == "us":
+        if is_us_index_symbol(symbol):
+            return None, None
         try:
-            identity = resolve_asset_identity(symbol, market="US", asset_kind="equity")
-            body = identity.normalized_code or (symbol or "").strip()
-            data = await _proxy_get(
-                "/api/v1/web/history",
-                {"symbol": body, "market": "US", "days": 365},
-                timeout=20,
-            )
-        except Exception as exc:  # noqa: BLE001 - 上游失败不阻断实时价
-            logger.info("52w us history skip %s: %s", symbol, exc)
+            rows = await _fetch_52w_open_daily("us_daily", _us_daily_code(symbol), start, end)
+        except OpenFinanceDbError as exc:
+            logger.info("52w us_daily skip %s: %s", symbol, exc)
             return None, None
-        points = data.get("points") if isinstance(data, dict) else None
-        if not isinstance(points, list) or not points:
+        return _extrema_hl(rows)
+    if kind == "hk":
+        code = _hk_ts_code(symbol)
+        if not code:
             return None, None
-        closes: list[float] = []
-        for p in points:
-            if isinstance(p, dict):
-                n = _num(p.get("close") if p.get("close") is not None else p.get("c"))
-                if n is not None:
-                    closes.append(n)
-        if not closes:
+        try:
+            rows = await _fetch_52w_open_daily("hk_daily", code, start, end)
+        except OpenFinanceDbError as exc:
+            logger.info("52w hk_daily skip %s: %s", symbol, exc)
             return None, None
-        return max(closes), min(closes)
+        return _extrema_hl(rows)
     if kind == "fund":
         return await _fetch_52w_etf_daily(symbol, start, end)
     if kind == "stock" and a_share_equity_open_code(symbol):
@@ -532,34 +969,16 @@ async def _fetch_52w_uncached(symbol: str, kind: str) -> tuple[float | None, flo
             logger.info("52w open daily skip %s: %s", symbol, exc)
             return None, None
         return _extrema_hl(rows)
-    path = _52W_DAILY_PATHS.get(kind)
-    if not path:
-        return None, None
-    market_hint = "HK" if kind == "hk" else "CN"
-    identity = resolve_asset_identity(symbol, market=market_hint, asset_kind="equity")
-    if not identity.resolved:
-        return None, None
-    ts_code = identity.output("ts_code")
+    identity = resolve_asset_identity(symbol, market="CN", asset_kind="equity")
+    ts_code = identity.output("ts_code") if identity.resolved else ""
     if not ts_code:
         return None, None
     try:
-        data = await _proxy_get(
-            path,
-            {
-                "ts_code": ts_code,
-                "start_date": start.strftime("%Y%m%d"),
-                "end_date": end.strftime("%Y%m%d"),
-                "limit": 250,
-            },
-            timeout=15,
-        )
-    except Exception as exc:  # noqa: BLE001 - 上游失败不阻断实时价
-        logger.info("52w tushare daily skip %s: %s", symbol, exc)
+        rows = await _fetch_52w_open_daily("daily", ts_code, start, end)
+    except OpenFinanceDbError as exc:
+        logger.info("52w daily skip %s: %s", symbol, exc)
         return None, None
-    items = data.get("items") if isinstance(data, dict) else None
-    if not isinstance(items, list) or not items:
-        return None, None
-    return _extrema_hl(items)
+    return _extrema_hl(rows)
 
 
 def _row_from_quote(item: dict, quote: dict | None, high_52w, low_52w) -> dict:
@@ -568,12 +987,14 @@ def _row_from_quote(item: dict, quote: dict | None, high_52w, low_52w) -> dict:
         "symbol": item["symbol"],
         "item_id": item.get("id"),
         "name": item.get("name") or q.get("name"),
-        "price": _num(q.get("last") if q.get("last") is not None else q.get("price")),
-        "change": _num(q.get("change")),
-        "change_pct": _num(q.get("change_percent") if q.get("change_percent") is not None else q.get("change_pct")),
+        "price": _as_stored(q.get("last") if q.get("last") is not None else q.get("price")),
+        "change": _as_stored(q.get("change")),
+        "change_pct": _as_stored(
+            q.get("change_percent") if q.get("change_percent") is not None else q.get("change_pct")
+        ),
         "market_cap": _num(q.get("market_cap")),
-        "day_high": _num(q.get("high") if q.get("high") is not None else q.get("day_high")),
-        "day_low": _num(q.get("low") if q.get("low") is not None else q.get("day_low")),
+        "day_high": _as_stored(q.get("high") if q.get("high") is not None else q.get("day_high")),
+        "day_low": _as_stored(q.get("low") if q.get("low") is not None else q.get("day_low")),
         "high_52w": high_52w,
         "low_52w": low_52w,
         "updated_at": now_iso(),

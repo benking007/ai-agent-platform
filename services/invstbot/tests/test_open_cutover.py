@@ -6,7 +6,7 @@ import unittest
 
 import httpx
 
-from app.open_cutover import partition_realtime, try_read
+from app.open_cutover import _realtime_target, partition_realtime, try_read
 from app.open_financedb import OpenFinanceDbClient
 
 
@@ -74,6 +74,101 @@ class OpenCutoverTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertIsNone(try_read(path, {"symbols": "usAAPL"}))
+
+    def test_shenzhen_000_is_a_stock_and_shanghai_000_is_an_index(self) -> None:
+        self.assertEqual(_realtime_target("sz000001"), ("rt_k", "000001.SZ"))
+        self.assertEqual(_realtime_target("000001.SZ"), ("rt_k", "000001.SZ"))
+        self.assertEqual(_realtime_target("sh000001"), ("rt_idx_k", "000001.SH"))
+        self.assertEqual(_realtime_target("000001.SH"), ("rt_idx_k", "000001.SH"))
+        self.assertEqual(_realtime_target("sz399006"), ("rt_idx_k", "399006.SZ"))
+        self.assertEqual(_realtime_target("sh600519"), ("rt_k", "600519.SH"))
+        self.assertEqual(_realtime_target("sh510300"), ("rt_etf_k", "510300.SH"))
+        self.assertEqual(_realtime_target("sh518880"), ("rt_etf_k", "518880.SH"))
+        self.assertEqual(_realtime_target("sz159915"), ("rt_etf_k", "159915.SZ"))
+        self.assertEqual(_realtime_target("sh501018"), ("rt_etf_k", "501018.SH"))
+        self.assertEqual(_realtime_target("sh508000"), ("rt_etf_k", "508000.SH"))
+        self.assertEqual(_realtime_target("sz180101"), ("rt_etf_k", "180101.SZ"))
+        self.assertIsNone(_realtime_target("sh880001"))
+        self.assertIsNone(_realtime_target("sh881001"))
+        self.assertIsNone(_realtime_target("sh900901"))
+        self.assertIsNone(_realtime_target("sz200001"))
+        self.assertIsNone(_realtime_target("sh204001"))
+        self.assertIsNone(_realtime_target("sz131810"))
+        self.assertIsNone(_realtime_target("bj830001"))
+        self.assertEqual(_realtime_target("bj920001"), ("rt_k", "920001.BJ"))
+        self.assertEqual(_realtime_target("801010.SI"), ("rt_sw_k", "801010.SI"))
+
+    def test_rows_over_1000_page_with_cursor_and_restart_after_409(self) -> None:
+        calls: list[tuple[str | None, str | None]] = []
+        state = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            limit = request.url.params.get("limit")
+            cursor = request.url.params.get("cursor")
+            calls.append((limit, cursor))
+            self.assertLessEqual(int(limit or "0"), 1000)
+            state["n"] += 1
+            if state["n"] == 1:
+                rows = [{"ts_code": "AAPL", "close": "190.10"} for _ in range(1000)]
+                return httpx.Response(
+                    200,
+                    json={
+                        "dataset_id": "us_daily",
+                        "fields": ["ts_code", "close"],
+                        "rows": rows,
+                        "next_cursor": "page-2",
+                        "page_count": 2,
+                    },
+                )
+            if state["n"] == 2:
+                return httpx.Response(
+                    409,
+                    json={"error_code": "cursor_expired", "message": "cursor expired"},
+                )
+            if cursor is None:
+                rows = [{"ts_code": "AAPL", "close": "190.10"} for _ in range(1000)]
+                return httpx.Response(
+                    200,
+                    json={
+                        "dataset_id": "us_daily",
+                        "fields": ["ts_code", "close"],
+                        "rows": rows,
+                        "next_cursor": "page-2b",
+                        "page_count": 2,
+                    },
+                )
+            rows = [{"ts_code": "AAPL", "close": "191.20"} for _ in range(200)]
+            return httpx.Response(
+                200,
+                json={
+                    "dataset_id": "us_daily",
+                    "fields": ["ts_code", "close"],
+                    "rows": rows,
+                    "next_cursor": None,
+                    "page_count": 2,
+                },
+            )
+
+        client = OpenFinanceDbClient(
+            api_key="fixture-open-key",
+            transport=httpx.MockTransport(handler),
+        )
+        payload = try_read(
+            "/api/v1/findata/us/quote/daily",
+            {"ts_code": "AAPL", "limit": 1500},
+            client=client,
+        )
+        assert payload is not None
+        self.assertEqual(
+            calls,
+            [("1000", None), ("500", "page-2"), ("1000", None), ("500", "page-2b")],
+        )
+        self.assertEqual(len(payload["rows"]), 1200)
+        self.assertEqual(payload["rows"][0]["close"], "190.10")
+        self.assertIsInstance(payload["rows"][0]["close"], str)
+        self.assertEqual(payload["rows"][-1]["close"], "191.20")
+        self.assertIsInstance(payload["rows"][-1]["close"], str)
+        self.assertIsNone(payload["next_cursor"])
 
     def test_realtime_partition_keeps_symbols_without_a_live_table(self) -> None:
         opened, pending = partition_realtime(

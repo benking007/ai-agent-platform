@@ -143,10 +143,9 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertFalse(result["available"])
         self.assertEqual(result["errors"][0]["status"], 503)
-        self.assertEqual(fetch.await_count, 2)
+        self.assertEqual(fetch.await_count, 1)
         path, params = fetch.await_args_list[0].args
         self.assertEqual(path, "/api/v1/findata/stock/quote/daily")
-        self.assertEqual(fetch.await_args_list[1].args[0], "/api/v1/realtime/quotes")
         self.assertEqual(params["ts_code"], "600036.SH")
         self.assertNotIn("trade_date", params)
         self.assertNotIn("secret", str(result))
@@ -168,23 +167,51 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake(path, params=None, **kwargs):
             calls.append((path, params))
-            if path == "/api/v1/realtime/quotes":
-                return {"items": []}
+            if path.endswith("adj-factor"):
+                return {
+                    "rows": [
+                        {"trade_date": str(day), "cum_adjfactor": "1"},
+                        {"trade_date": str(day - timedelta(days=1)), "cum_adjfactor": "1"},
+                    ]
+                }
+            if path in {"/api/v1/realtime/quotes", "/api/v1/web/history"}:
+                raise AssertionError(path)
             return raw
 
         with patch.object(api, "_proxy_get", new=fake):
             result = await api.instrument_history(
                 api.identity("BRK.B", "us", "", ""), "3y"
             )
-        self.assertEqual([p["value"] for p in result["points"]], [10, 13])
-        self.assertEqual(result["basis"], "unadjusted")
+        self.assertEqual([p["value"] for p in result["points"]], ["10", "13"])
+        self.assertEqual(result["basis"], "qfq")
         self.assertEqual(result["style"], "line")
         self.assertFalse(result["live"])
         self.assertEqual(calls[0][0], "/api/v1/findata/us/quote/daily")
         self.assertEqual(calls[0][1]["ts_code"], "BRK.B")
         self.assertNotIn("days", calls[0][1])
-        self.assertEqual(calls[1][0], "/api/v1/realtime/quotes")
-        self.assertEqual(calls[1][1]["symbols"], "usBRK.B")
+        self.assertEqual(calls[1][0], "/api/v1/findata/us/quote/adj-factor")
+
+    async def test_us_index_quote_and_history_do_not_read_us_daily(self):
+        calls = []
+
+        async def fake(path, params=None, **kwargs):
+            calls.append((path, params))
+            return {"items": []}
+
+        with patch.object(api, "_proxy_get", new=fake):
+            quote = await api.instrument_quote(api.identity("NDX", "us", "", ""))
+            quote_paths = [path for path, _ in calls]
+            calls.clear()
+            history = await api.instrument_history(api.identity("SPX", "us", "", ""), "1y")
+            dji = await api.instrument_history(api.identity("DJI", "us", "", ""), "1y")
+        self.assertEqual(quote_paths, ["/api/v1/findata/index/quote/global"])
+        self.assertEqual(quote["quote"]["source"], "open_financedb:global")
+        self.assertNotIn("/api/v1/findata/us/quote/daily", [path for path, _ in calls])
+        self.assertNotIn("/api/v1/web/history", [path for path, _ in calls])
+        self.assertEqual(history["points"], [])
+        self.assertEqual(history["source"], "/api/v1/findata/index/quote/global")
+        self.assertEqual(dji["source"], "skipped")
+        self.assertEqual(dji["points"], [])
 
     async def test_hk_history_uses_maintained_local_daily_without_yahoo(self):
         today = date.today()
@@ -208,8 +235,18 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
 
                 async def fake(path, params=None, **kwargs):
                     calls.append((path, params))
-                    if path == "/api/v1/realtime/quotes":
+                    if "realtime" in path:
                         return {"items": []}
+                    if path.endswith("adj-factor"):
+                        return {
+                            "rows": [
+                                {"trade_date": str(today), "cum_adjfactor": "2"},
+                                {
+                                    "trade_date": yesterday.strftime("%Y%m%d"),
+                                    "cum_adjfactor": "1",
+                                },
+                            ]
+                        }
                     return raw
 
                 with self.subTest(symbol=symbol, window=window), patch.object(
@@ -220,69 +257,57 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(
                         [path for path, _ in calls],
-                        ["/api/v1/xtick/kline-local", "/api/v1/realtime/quotes"],
+                        [
+                            "/api/v1/findata/hk/quote/daily",
+                            "/api/v1/findata/hk/quote/adj-factor",
+                            "/api/v1/findata/hk/quote/realtime",
+                        ],
                     )
                     path, params = calls[0]
-                    self.assertEqual(path, "/api/v1/xtick/kline-local")
+                    self.assertEqual(path, "/api/v1/findata/hk/quote/daily")
                     self.assertEqual(
-                        params["symbol"], symbol.removesuffix(".HK") + ".HK"
+                        params["ts_code"], symbol.removesuffix(".HK") + ".HK"
                     )
-                    self.assertEqual(params["period"], "1d")
                     self.assertEqual(params["limit"], 1000)
                     self.assertEqual(
                         params["start_date"],
-                        str(today - timedelta(days=api.RANGES[window])),
+                        (today - timedelta(days=api.RANGES[window])).strftime("%Y%m%d"),
                     )
-                    self.assertEqual(params["end_date"], str(today))
+                    self.assertEqual(params["end_date"], today.strftime("%Y%m%d"))
                     self.assertEqual(
-                        [p["value"] for p in result["points"]], [66.5, 67.2]
+                        [p["value"] for p in result["points"]], ["33.25", "67.2"]
                     )
                     self.assertTrue(result["available"])
-                    self.assertEqual(result["basis"], "unadjusted")
+                    self.assertEqual(result["basis"], "qfq")
                     self.assertEqual(result["source"], path)
                     self.assertEqual(result["style"], "line")
                     self.assertEqual(result["as_of"], str(today))
                     self.assertEqual(result["errors"], [])
 
-    async def test_hk_yahoo_fallback_never_splices_or_relabels_local_prices(self):
+    async def test_hk_short_or_failed_history_does_not_read_web_history(self):
         today = date.today()
-        adjusted = {
-            "points": [
-                {"date": str(today - timedelta(days=1)), "close": 50},
-                {"date": str(today), "close": 51},
-            ]
-        }
         for local in (
             {"rows": []},
-            {"rows": [{"trade_date": str(today), "close": 67.2}]},
-            {
-                "rows": [
-                    {
-                        "trade_date": str(today - timedelta(days=400 + offset)),
-                        "close": 60,
-                    }
-                    for offset in (0, 1)
-                ]
-            },
+            {"rows": [{"trade_date": str(today), "close": "67.2", "cum_adjfactor": "1"}]},
             HTTPException(502, {"upstream_status": 503, "message": "private secret"}),
         ):
+            calls = []
+
+            async def fake(path, params=None, **kwargs):
+                calls.append(path)
+                if isinstance(local, Exception):
+                    raise local
+                return local
+
             with self.subTest(local=type(local).__name__), patch.object(
-                api, "_proxy_get", new=AsyncMock(side_effect=[local, adjusted])
-            ) as fetch:
+                api, "_proxy_get", new=fake
+            ):
                 result = await api.instrument_history(
                     api.identity("02268", "hk", "", ""), "1y"
                 )
-                self.assertTrue(result["available"])
-                self.assertEqual([p["value"] for p in result["points"]], [50, 51])
-                self.assertEqual(result["basis"], "adjusted")
-                self.assertIn("yfinance", result["source"])
-                self.assertEqual(
-                    fetch.await_args_list[1].args,
-                    (
-                        "/api/v1/web/history",
-                        {"symbol": "02268", "market": "HK", "days": 366},
-                    ),
-                )
+                self.assertFalse(result["available"])
+                self.assertEqual(result["points"], [])
+                self.assertNotIn("/api/v1/web/history", calls)
                 self.assertNotIn("private secret", str(result))
 
     async def test_hk_history_failure_is_distinct_from_a_valid_empty_window(self):
@@ -446,64 +471,139 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         available = [m for m in result["metrics"] if m["available"]]
         self.assertGreaterEqual(len(available), 4)
         self.assertEqual(result["as_of"], "20261030")
-        payload = {
+        def fake_rt(self, dataset_id, codes):
+            return {
+                "rows": [
+                    {
+                        "ts_code": "XAUUSD",
+                        "current_price": "2500",
+                        "last_close": "2400",
+                        "change_percent": "4.1667",
+                        "date": "2026-11-02",
+                        "update_time": "10:01:00",
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch.object(api, "_proxy_get", new_callable=AsyncMock) as fin,
+        ):
+            result = await api.instrument_quote(api.identity("XAUUSD", "metal", "", ""))
+        self.assertEqual(result["quote"]["unit"], "USD/oz")
+        self.assertEqual(result["quote"]["price"], 2500)
+        self.assertEqual(result["quote"]["prev_close"], 2400)
+        self.assertEqual(result["quote"]["change_pct"], 4.1667)
+        self.assertEqual(result["quote"]["as_of"], "2026-11-02 10:01:00")
+        fin.assert_not_awaited()
+        autd = {
             "items": [
                 {
-                    "product_key": "hf_XAU",
-                    "current_price": 2500,
-                    "last_close": 2400,
+                    "product_key": "gds_AUTD",
+                    "current_price": 500,
+                    "last_close": 490,
                     "date": "2026-11-02",
-                    "update_time": "10:01:00",
+                    "update_time": "15:30:00",
                     "field_flags": {
                         "last_close": {"trusted": False, "status": "implied_from_pct"}
                     },
                 }
             ]
         }
-        with patch.object(api, "_proxy_get", new=AsyncMock(return_value=payload)):
-            result = await api.instrument_quote(api.identity("XAUUSD", "metal", "", ""))
-        self.assertEqual(result["quote"]["unit"], "USD/oz")
+        with patch.object(api, "_proxy_get", new=AsyncMock(return_value=autd)) as fin:
+            result = await api.instrument_quote(api.identity("AUTD", "metal", "", ""))
         self.assertIsNone(result["quote"]["prev_close"])
         self.assertIsNone(result["quote"]["change_pct"])
-        self.assertEqual(result["quote"]["as_of"], "2026-11-02 10:01:00")
-        context = {
-            "real_rate_tips_10y": {
-                "available": True,
-                "tips_10y_pct": 0,
-                "as_of": "2026-10-30",
-            },
-            "dxy": {"available": False, "value": 100},
-            "gold_silver_ratio": {"available": True, "current_ratio": 75},
-            "summary": {"macro_flag": "MACRO_BULLISH"},
-        }
-        with patch.object(
-            api,
-            "read",
-            new=AsyncMock(side_effect=[(context, None), ({"items": []}, None)]),
+        fin.assert_awaited()
+        async def fake_read(path, params=None, **kwargs):
+            if str(path).endswith("us-trycr"):
+                return {"rows": [{"date": "2026-10-30", "y10": "1.80"}]}, None
+            if str(path).endswith("gold-snapshot"):
+                return {"rows": [{"trade_date": "2026-10-30", "dxy": "104.2"}]}, None
+            if "cftc_comex_gold" in str(path):
+                return {"rows": [{"report_date": "2026-10-28", "noncomm_net": "120"}]}, None
+            if "issuer_bullion_holding" in str(path):
+                return {"rows": [{"as_of": "2026-10-30", "tons": "850.5"}]}, None
+            return {"rows": []}, None
+
+        def fake_open_rows(self, dataset_id, **kwargs):
+            from types import SimpleNamespace
+
+            if dataset_id == "metal_indicator_daily":
+                return SimpleNamespace(
+                    rows=[{"trade_date": "2026-10-29", "gsr": "80"}],
+                    next_cursor=None,
+                    fields=[],
+                )
+            if dataset_id == "bullion_holding_change":
+                return SimpleNamespace(
+                    rows=[{"as_of": "2026-10-30", "change_tons": "1.2"}],
+                    next_cursor=None,
+                    fields=[],
+                )
+            raise AssertionError(dataset_id)
+
+        def fake_pair(self, dataset_id, codes):
+            return {
+                "rows": [
+                    {
+                        "ts_code": "XAUUSD",
+                        "current_price": "2400",
+                        "last_close": "2300",
+                        "change_percent": "4",
+                    },
+                    {
+                        "ts_code": "XAGUSD",
+                        "current_price": "30",
+                        "last_close": "29",
+                        "change_percent": "3",
+                    },
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch.object(api, "read", new=fake_read),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_open_rows),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_pair),
         ):
             result = await api.gold_detail(api.identity("XAUUSD", "metal", "", ""))
-        self.assertEqual(result["metrics"][0]["value"], 0)
-        self.assertEqual(result["metrics"][0]["as_of"], "2026-10-30")
-        self.assertFalse(result["metrics"][1]["available"])
-        self.assertEqual(result["metrics"][2]["value"], 75)
+        metrics = {item["key"]: item for item in result["metrics"]}
+        self.assertEqual(metrics["tips"]["value"], "1.8")
+        self.assertEqual(metrics["tips"]["as_of"], "2026-10-30")
+        self.assertEqual(metrics["dxy"]["value"], 104.2)
+        self.assertEqual(metrics["gold_silver"]["value"], "80")
+        self.assertEqual(metrics["gold_silver"]["source"], "open_financedb:rt_precious")
+        self.assertEqual(metrics["cot"]["value"], "120")
+        self.assertEqual(metrics["gld_tons"]["value"], "850.5")
+        self.assertEqual(metrics["gld_change"]["value"], "1.2")
         self.assertNotIn("MACRO_BULLISH", str(result))
 
     async def test_hk_partial_error_and_reporting_currency_are_preserved(self):
         async def fake(path, params, **kwargs):
-            if "dossier" in path:
+            if str(path).endswith("/basic"):
+                return {"rows": [{"name": "Master name", "curr_type": "HKD"}]}
+            if str(path).endswith("/income"):
                 return {
-                    "fundamentals": {
-                        "operate_income": 123,
-                        "currency": "USD",
-                        "end_date": "20260630",
-                    },
-                    "_meta": {"failed_fields": ["quote_5d"]},
+                    "rows": [
+                        {
+                            "end_date": "20260630",
+                            "operate_income": "123",
+                            "currency": "USD",
+                        }
+                    ]
                 }
-            if "/instruments/" in path:
-                return {"item": {"name": "Master name"}}
+            if "dossier" in path:
+                return {"_meta": {"failed_fields": ["quote_5d"]}}
             if "/fina/" in path:
                 raise HTTPException(503, "private")
-            return {"success": True, "forward_pe": 18, "longname": "fallback"}
+            if "/web/quote" in path or "/instruments/" in path:
+                raise AssertionError(path)
+            return {"rows": []}
 
         with patch.object(api, "_proxy_get", side_effect=fake):
             result = await api.stock_detail(api.identity("00700", "hk", "", ""))
@@ -542,28 +642,39 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(values["pe_percentile"]["sample_count"], 220)
         self.assertEqual(values["turnover_rate"]["value"], 0)
 
-    async def test_gold_three_year_history_pages_within_source_limit(self):
+    async def test_gold_three_year_history_reads_metal_indicator_daily(self):
+        from types import SimpleNamespace
+
         calls = []
 
-        async def source(path, params, **kwargs):
-            calls.append(params)
-            return {
-                "items": [
-                    {"trade_date": params["start_date"], "xau_usd": 2000},
-                    {"trade_date": params["end_date"], "xau_usd": 2100},
-                ]
-            }, None
+        def fake_rows(self, dataset_id, **kwargs):
+            calls.append((dataset_id, kwargs))
+            return SimpleNamespace(
+                rows=[
+                    {"trade_date": kwargs.get("start"), "xau_usd": "2000.5"},
+                    {"trade_date": kwargs.get("end"), "xau_usd": "2100.25"},
+                ],
+                next_cursor=None,
+                fields=["trade_date", "xau_usd"],
+            )
 
-        with patch.object(api, "read", side_effect=source):
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.open_financedb.OpenFinanceDbClient.get_rows", new=fake_rows),
+        ):
             value = await api.instrument_history(
                 api.identity("XAUUSD", "metal", "", ""), "3y"
             )
-        self.assertGreater(len(calls), 2)
-        self.assertTrue(all(p["limit"] <= 500 for p in calls))
+        self.assertEqual(calls[0][0], "metal_indicator_daily")
+        self.assertEqual(len(calls), 1)
+        self.assertLessEqual(calls[0][1].get("limit") or 0, 1000)
+        self.assertIsNone(calls[0][1].get("code"))
+        self.assertIn("xau_usd", calls[0][1].get("fields") or "")
         self.assertEqual(
             value["points"][0]["date"], str(date.today() - timedelta(days=1096))
         )
         self.assertEqual(value["points"][-1]["date"], str(date.today()))
+        self.assertEqual(value["points"][0]["value"], "2000.5")
         self.assertEqual(value["style"], "line")
         self.assertFalse(value["live"])
 
@@ -617,10 +728,10 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                 }, None
             if str(path).endswith("/cashflow"):
                 return {"items": []}, None
-            if path == "/api/v1/web/quote":
-                return {"success": True, "longname": "Berkshire Hathaway", "currency": "USD"}, None
-            if "/instruments/" in path:
-                return {"item": {"name": "Berkshire Hathaway"}}, None
+            if str(path).endswith("/basic"):
+                return {"rows": [{"name": "Berkshire Hathaway", "enname": "Berkshire Hathaway"}]}, None
+            if path == "/api/v1/web/quote" or "/instruments/" in str(path):
+                raise AssertionError(path)
             return {}, None
 
         with patch.object(api, "read", side_effect=fake):
@@ -792,56 +903,67 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
     async def test_us_ohlc_history_appends_the_live_session_candle(self):
         yesterday = date.today() - timedelta(days=1)
         prior = yesterday - timedelta(days=1)
+        older = prior - timedelta(days=1)
 
         async def fake(path, params=None, **kwargs):
             if path == "/api/v1/findata/us/quote/daily":
                 self.assertEqual(params["ts_code"], "AAPL")
+                self.assertLessEqual(params["limit"], 1000)
                 return {
                     "items": [
                         {
+                            "trade_date": older.strftime("%Y%m%d"),
+                            "open": "8",
+                            "high": "10",
+                            "low": "7",
+                            "close": "8",
+                        },
+                        {
                             "trade_date": prior.strftime("%Y%m%d"),
-                            "open": 8,
-                            "high": 10,
-                            "low": 7,
-                            "close": 9,
+                            "open": "8",
+                            "high": "10",
+                            "low": "7",
+                            "close": "9",
                         },
                         {
                             "trade_date": yesterday.strftime("%Y%m%d"),
-                            "open": 10,
-                            "high": 12,
-                            "low": 9,
-                            "close": 11,
+                            "open": "10",
+                            "high": "12",
+                            "low": "9",
+                            "close": "11",
                         },
                     ]
                 }
-            if path == "/api/v1/realtime/quotes":
-                self.assertEqual(params["symbols"], "usAAPL")
+            if path.endswith("adj-factor"):
                 return {
-                    "items": [
+                    "rows": [
+                        {"trade_date": older.strftime("%Y%m%d"), "cum_adjfactor": "1"},
+                        {"trade_date": prior.strftime("%Y%m%d"), "cum_adjfactor": "1"},
+                        {"trade_date": yesterday.strftime("%Y%m%d"), "cum_adjfactor": "1"},
                         {
-                            "last": 13,
-                            "open": 11,
-                            "high": 14,
-                            "low": 10,
-                            "time": f"{date.today().strftime('%Y%m%d')}153000",
-                        }
+                            "trade_date": yesterday.strftime("%Y%m%d"),
+                            "cum_adjfactor": "2",
+                            "exchange": "NASDAQ",
+                        },
                     ]
                 }
+            if path == "/api/v1/realtime/quotes" or path == "/api/v1/web/history":
+                raise AssertionError(path)
             raise AssertionError(path)
 
         with patch.object(api, "_proxy_get", new=fake):
             result = await api.instrument_history(
                 api.identity("AAPL", "us", "", ""), "1y"
             )
-        self.assertEqual(result["basis"], "unadjusted")
+        self.assertEqual(result["basis"], "qfq")
         self.assertEqual(result["style"], "candle")
-        self.assertTrue(result["live"])
-        self.assertEqual(result["live_source"], "fin-data · realtime/quotes OHLC")
-        self.assertEqual(result["points"][-1]["date"], str(date.today()))
-        self.assertEqual(result["points"][-1]["close"], 13)
-        self.assertEqual(result["points"][-1]["open"], 11)
-        self.assertTrue(result["points"][-1]["live"])
-        self.assertEqual(result["points"][-2]["close"], 11)
+        self.assertFalse(result["live"])
+        self.assertIsNone(result["live_source"])
+        self.assertEqual(
+            [point["date"] for point in result["points"]],
+            [str(older), str(prior)],
+        )
+        self.assertEqual([point["value"] for point in result["points"]], ["8", "9"])
 
     async def test_us_history_falls_back_to_adjusted_close_without_splicing(self):
         today = date.today()
@@ -849,29 +971,21 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         async def fake(path, params=None, **kwargs):
             if path == "/api/v1/findata/us/quote/daily":
                 return {"success": False, "error": "yf_rate_limited: private token"}
-            if path == "/api/v1/web/history":
-                self.assertEqual(params["symbol"], "AAPL")
-                self.assertEqual(params["market"], "US")
-                return {
-                    "points": [
-                        {"date": str(today - timedelta(days=1)), "close": 10},
-                        {"date": str(today), "close": 11},
-                    ]
-                }
-            if path == "/api/v1/realtime/quotes":
-                return {"items": []}
+            if path.endswith("adj-factor"):
+                return {"rows": []}
+            if path in {"/api/v1/web/history", "/api/v1/realtime/quotes"}:
+                raise AssertionError(path)
             raise AssertionError(path)
 
         with patch.object(api, "_proxy_get", new=fake):
             result = await api.instrument_history(
                 api.identity("AAPL", "us", "", ""), "1y"
             )
-        self.assertEqual([point["value"] for point in result["points"]], [10, 11])
-        self.assertEqual(result["basis"], "adjusted")
-        self.assertEqual(result["style"], "line")
-        self.assertIn("yfinance", result["source"])
+        self.assertEqual(result["points"], [])
+        self.assertFalse(result["available"])
         self.assertFalse(result["live"])
         self.assertNotIn("private", str(result))
+        self.assertNotIn("yfinance", result["source"])
 
     async def test_otc_nav_stays_a_line_and_skips_the_live_candle(self):
         today = date.today()
@@ -916,6 +1030,36 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["peers_level"], "L1")
         self.assertEqual(result["peers_basis"], "industry_valuation_extremes")
         self.assertEqual(result["peers_as_of"], "2026-11-01")
+
+    async def test_precious_quote_reads_rt_precious_without_fin_data(self):
+        calls = []
+
+        def fake_rt(self, dataset_id, codes):
+            calls.append((dataset_id, list(codes)))
+            return {
+                "rows": [
+                    {
+                        "ts_code": "XAUUSD",
+                        "current_price": "2300.50",
+                        "last_close": "2290.00",
+                        "change_percent": "0.46",
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch.object(api, "_proxy_get", new_callable=AsyncMock) as fin,
+        ):
+            result = await api.instrument_quote(api.identity("XAUUSD", "metal", "", ""))
+        self.assertEqual(calls, [("rt_precious", ["XAUUSD"])])
+        self.assertEqual(result["quote"]["price"], 2300.50)
+        self.assertEqual(result["quote"]["change_pct"], 0.46)
+        self.assertEqual(result["quote"]["source"], "open_financedb:rt_precious")
+        fin.assert_not_awaited()
 
     def test_membership_is_account_scoped_and_not_selected_group_scoped(self):
         cursor = MagicMock()
