@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -197,38 +198,6 @@ def _parse_fx_payload(payload: dict) -> dict:
     }
 
 
-def _pick_gold_row(payload: dict, *keys: str) -> dict | None:
-    wanted = {str(key).strip().lower() for key in keys if str(key).strip()}
-    rows = payload.get("items")
-    if isinstance(rows, list):
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            ident = (
-                str(
-                    row.get("ts_code")
-                    or row.get("product_key")
-                    or row.get("symbol")
-                    or row.get("code")
-                    or ""
-                )
-                .strip()
-                .lower()
-            )
-            if ident in wanted:
-                return row
-    blob = payload.get("data")
-    if isinstance(blob, dict):
-        for key in keys:
-            row = blob.get(key)
-            if isinstance(row, dict):
-                return row
-            row = blob.get(str(key).lower())
-            if isinstance(row, dict):
-                return row
-    return None
-
-
 def _gold_quote_time(row: dict, payload: dict) -> str | None:
     date = str(row.get("date") or "").strip()
     time_part = str(row.get("update_time") or row.get("time") or "").strip()
@@ -244,18 +213,6 @@ def _gold_quote_time(row: dict, payload: dict) -> str | None:
         or payload.get("quote_time")
     )
     return str(stamp).strip() if stamp else None
-
-
-def _sge_source(payload: dict, row: dict) -> str:
-    level = str(row.get("_data_level") or "").lower()
-    src = str(payload.get("source") or "").lower()
-    if "jin.js" in level or ("fallback" in level and "eastmoney" not in level):
-        return "fallback"
-    if "eastmoney" in src or level == "ulist":
-        return "eastmoney"
-    if "fallback" in src or "jin.js" in src or "黄金价格网" in src:
-        return "fallback"
-    return "sge"
 
 
 _TRUSTED_LAST_CLOSE = frozenset({"source_value", "jin.js_overlay"})
@@ -318,54 +275,63 @@ def _cache_set(
     return value
 
 
-async def _fetch_sge_quote() -> dict | None:
-    """取 AU9999 实时价；模块级 60s TTL，供测试 monkeypatch。"""
-    cached = _cache_get(_SGE_QUOTE_CACHE)
+def _pct_vs_last_close(current: Any, last_close: Any) -> str | None:
+    """涨跌幅相对昨收。缺列时用 Decimal 算，不相对开盘。"""
+    current_text = _number_string(current)
+    prev_text = _number_string(last_close)
+    if current_text is None or prev_text is None:
+        return None
+    prev = Decimal(prev_text)
+    if prev == 0:
+        return None
+    return _number_string((Decimal(current_text) / prev - Decimal(1)) * Decimal(100))
+
+
+def _holding_quote_from_precious(symbol: str) -> dict | None:
+    """录入弹窗的黄金现货和黄金 T+D 读 ``rt_precious``。不回 fin-data，也不互相顶替。"""
+    from .quotes import load_precious_quotes
+
+    _raw, mapped = load_precious_quotes([symbol])
+    row = mapped.get(symbol.strip().lower())
+    if not isinstance(row, dict):
+        return None
+    price = _number_string(row.get("last"))
+    if price is None:
+        return None
+    change = _number_string(row.get("change_percent"))
+    if change is None:
+        change = _pct_vs_last_close(row.get("last"), row.get("prev_close"))
+    return {
+        "price": price,
+        "prev_close": _number_string(row.get("prev_close")),
+        "change_pct": change,
+        "quote_time": _gold_quote_time(row, {}),
+        "source": "open_financedb:rt_precious",
+    }
+
+
+async def _fetch_precious_holding_quote(symbol: str, cache: dict[str, Any]) -> dict | None:
+    cached = _cache_get(cache)
     if cached is not _CACHE_MISS:
         return cached  # type: ignore[return-value]
-    url = f"{config.FIN_DATA_BASE_URL}/api/v1/realtime/sge"
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            response = await client.get(url, params={"products": "AU9999"})
-            response.raise_for_status()
-            payload = response.json()
-        if not isinstance(payload, dict):
-            raise ValueError("fin-data sge 响应不是对象")
-        row = _pick_gold_row(payload, "AU9999")
-        if not isinstance(row, dict):
-            raise ValueError("sge 响应缺少 AU9999")
-        item = _gold_quote_item(row, payload, source=_sge_source(payload, row))
-        if item is None:
-            raise ValueError("sge AU9999 无最新价")
-        return _cache_set(_SGE_QUOTE_CACHE, item)
+        item = await asyncio.to_thread(_holding_quote_from_precious, symbol)
     except Exception as exc:  # noqa: BLE001 - 短负缓存避免 1s 轮询打爆上游
-        logger.info("holding sge quote fetch failed: %s", exc)
-        return _cache_set(_SGE_QUOTE_CACHE, None, _GOLD_QUOTE_FAIL_TTL_SECONDS)
+        logger.info("holding %s quote fetch failed: %s", symbol, exc)
+        return _cache_set(cache, None, _GOLD_QUOTE_FAIL_TTL_SECONDS)
+    if item is None:
+        return _cache_set(cache, None, _GOLD_QUOTE_FAIL_TTL_SECONDS)
+    return _cache_set(cache, item)
+
+
+async def _fetch_sge_quote() -> dict | None:
+    """实物金取 AU9999。读 ``rt_precious``，不用 AUTD 顶替。模块级 60s TTL。"""
+    return await _fetch_precious_holding_quote("AU9999", _SGE_QUOTE_CACHE)
 
 
 async def _fetch_autd_quote() -> dict | None:
-    """取上金所黄金 T+D（gds_AUTD）；模块级 60s TTL，供测试 monkeypatch。"""
-    cached = _cache_get(_AUTD_QUOTE_CACHE)
-    if cached is not _CACHE_MISS:
-        return cached  # type: ignore[return-value]
-    url = f"{config.FIN_DATA_BASE_URL}/api/v1/realtime/precious-metals"
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            response = await client.get(url, params={"products": "gds_AUTD"})
-            response.raise_for_status()
-            payload = response.json()
-        if not isinstance(payload, dict):
-            raise ValueError("fin-data precious-metals 响应不是对象")
-        row = _pick_gold_row(payload, "gds_AUTD")
-        if not isinstance(row, dict):
-            raise ValueError("precious-metals 响应缺少 gds_AUTD")
-        item = _gold_quote_item(row, payload, source="autd")
-        if item is None:
-            raise ValueError("gds_AUTD 无最新价")
-        return _cache_set(_AUTD_QUOTE_CACHE, item)
-    except Exception as exc:  # noqa: BLE001 - 短负缓存避免 1s 轮询打爆上游
-        logger.info("holding autd quote fetch failed: %s", exc)
-        return _cache_set(_AUTD_QUOTE_CACHE, None, _GOLD_QUOTE_FAIL_TTL_SECONDS)
+    """积存金取 AUTD。读 ``rt_precious?codes=AUTD``，涨跌幅相对昨收，不用 AU9999 顶替。"""
+    return await _fetch_precious_holding_quote("AUTD", _AUTD_QUOTE_CACHE)
 
 
 def _quantity(value: Any) -> Decimal:
@@ -794,7 +760,7 @@ async def get_gold_price(
     sub: str | None = Query(default=None),
     user: dict = Depends(get_current_user),  # noqa: ARG001, B008
 ):
-    """录入弹窗取实时金价：physical=AU9999，accumulated=AU(T+D)。失败保持 200。"""
+    """录入弹窗取实时金价：physical=AU9999，accumulated=AUTD，都读 rt_precious。失败保持 200。"""
     kind = (_text(sub) or "").lower()
     if kind not in _GOLD_SUB_TYPES:
         raise HTTPException(status_code=400, detail="sub 仅支持 accumulated|physical")

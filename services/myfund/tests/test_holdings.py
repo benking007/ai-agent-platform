@@ -1198,18 +1198,13 @@ class HoldingsTests(unittest.TestCase):
     def test_sge_failure_uses_short_negative_cache(self):
         calls = {"n": 0}
 
-        class BoomClient:
-            async def __aenter__(self):
-                return self
+        def fake_rt(self, dataset_id, codes):
+            calls["n"] += 1
+            raise RuntimeError(f"{dataset_id} down")
 
-            async def __aexit__(self, *args):
-                return False
-
-            async def get(self, *args, **kwargs):
-                calls["n"] += 1
-                raise RuntimeError("sge down")
-
-        with patch("app.holdings.httpx.AsyncClient", return_value=BoomClient()):
+        with patch(
+            "app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt
+        ), patch("app.holdings.httpx.AsyncClient", side_effect=AssertionError("fin-data")):
             first = asyncio.run(holdings_module._fetch_sge_quote())
             second = asyncio.run(holdings_module._fetch_sge_quote())
         self.assertIsNone(first)
