@@ -146,7 +146,7 @@ def _normalize_code(dataset_id: str, code: str) -> str:
         return upper[: -3]
     if dataset_id == "fx_daily" and upper in {"XAU", "XAUUSD", "GOLD"}:
         return "XAUUSD.FXCM"
-    if dataset_id == "hk_daily" or dataset_id == "hk_basic":
+    if dataset_id in {"hk_daily", "hk_basic", "hk_adjfactor", "hk_daily_adj"}:
         if upper.endswith(".HK"):
             return upper
         digits = "".join(ch for ch in text if ch.isdigit())

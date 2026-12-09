@@ -179,6 +179,36 @@ class OpenCutoverTests(unittest.TestCase):
         self.assertIn("usAAPL", pending)
         self.assertIn("hf_XAU", pending)
 
+    def test_hk_adjfactor_and_daily_adj_normalize_bare_codes(self) -> None:
+        seen: list[tuple[str, str | None]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((request.url.path, request.url.params.get("code")))
+            return httpx.Response(
+                200,
+                json={
+                    "dataset_id": request.url.path.split("/")[3],
+                    "fields": ["ts_code", "cum_adjfactor"],
+                    "rows": [{"ts_code": "00700.HK", "cum_adjfactor": "1.5"}],
+                    "next_cursor": None,
+                    "page_count": 1,
+                },
+            )
+
+        client = OpenFinanceDbClient(
+            api_key="fixture-open-key",
+            transport=httpx.MockTransport(handler),
+        )
+        try_read("/api/v1/findata/hk/quote/adj-factor", {"ts_code": "700"}, client=client)
+        try_read("/api/v1/findata/hk/quote/daily-adj", {"ts_code": "00700"}, client=client)
+        self.assertEqual(
+            seen,
+            [
+                ("/v1/datasets/hk_adjfactor/rows", "00700.HK"),
+                ("/v1/datasets/hk_daily_adj/rows", "00700.HK"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

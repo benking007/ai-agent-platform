@@ -1407,6 +1407,418 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["item"]["group_id"], 9)
         self.assertEqual(conn.execute.call_args.args[1], (123, "BRK.B"))
 
+    async def test_us_descending_history_sorts_ascending_before_adjust_and_live_candle(self):
+        today = date.today()
+        d3 = today - timedelta(days=2)
+        d2 = today - timedelta(days=180)
+        d1 = today - timedelta(days=340)
+        out_of_window = today - timedelta(days=500)
+        live_day = today - timedelta(days=1)
+        live_stamp = f"{live_day.isoformat()}T15:30:00-05:00"
+
+        async def fake(path, params=None, **kwargs):
+            if path == "/api/v1/findata/us/quote/daily":
+                # Open Finance DB returns newest first (descending).
+                return {
+                    "rows": [
+                        {
+                            "trade_date": d3.strftime("%Y%m%d"),
+                            "open": "349",
+                            "high": "352",
+                            "low": "348",
+                            "close": "350",
+                        },
+                        {
+                            "trade_date": d2.strftime("%Y%m%d"),
+                            "open": "300",
+                            "high": "306",
+                            "low": "298",
+                            "close": "304",
+                        },
+                        {
+                            "trade_date": d1.strftime("%Y%m%d"),
+                            "open": "550",
+                            "high": "560",
+                            "low": "548",
+                            "close": "554",
+                        },
+                        {
+                            "trade_date": out_of_window.strftime("%Y%m%d"),
+                            "open": "400",
+                            "high": "410",
+                            "low": "395",
+                            "close": "405",
+                        },
+                    ]
+                }
+            if path == "/api/v1/findata/us/quote/adj-factor":
+                return {
+                    "rows": [
+                        {"trade_date": d3.strftime("%Y%m%d"), "cum_adjfactor": "2"},
+                        {"trade_date": d2.strftime("%Y%m%d"), "cum_adjfactor": "2"},
+                        {"trade_date": d1.strftime("%Y%m%d"), "cum_adjfactor": "1"},
+                        {
+                            "trade_date": out_of_window.strftime("%Y%m%d"),
+                            "cum_adjfactor": "1",
+                        },
+                    ]
+                }
+            raise AssertionError(path)
+
+        def fake_rt_append(_client, dataset_id, codes):
+            self.assertEqual(dataset_id, "rt_us_k")
+            return {
+                "rows": [
+                    {
+                        "ts_code": "AAPL",
+                        "open": "350.63",
+                        "high": "354.70",
+                        "low": "348.16",
+                        "close": "354.05",
+                        "pre_close": "350",
+                        "source_time": live_stamp,
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch.object(api, "_proxy_get", new=fake),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt_append),
+        ):
+            appended = await api.instrument_history(
+                api.identity("AAPL", "us", "", ""), "1y"
+            )
+        self.assertEqual(
+            [p["date"] for p in appended["points"]],
+            [str(d1), str(d2), str(d3), str(live_day)],
+        )
+        self.assertEqual(
+            [p["value"] for p in appended["points"][:3]],
+            ["277", "304", "350"],
+        )
+        self.assertEqual(appended["points"][-1]["close"], 354.05)
+        self.assertTrue(appended["points"][-1]["live"])
+        self.assertEqual(appended["as_of"], str(live_day))
+        self.assertEqual(appended["basis"], "qfq")
+        self.assertEqual(appended["style"], "candle")
+
+        # Same-day live quote merges into the latest historical bar instead of duplicating.
+        same_day_stamp = f"{d3.isoformat()}T15:45:00-05:00"
+
+        def fake_rt_merge(self, dataset_id, codes):
+            return {
+                "rows": [
+                    {
+                        "ts_code": "AAPL",
+                        "open": "350",
+                        "high": "356",
+                        "low": "347",
+                        "close": "355",
+                        "pre_close": "304",
+                        "source_time": same_day_stamp,
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch.object(api, "_proxy_get", new=fake),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt_merge),
+        ):
+            merged = await api.instrument_history(
+                api.identity("AAPL", "us", "", ""), "1y"
+            )
+        self.assertEqual(
+            [p["date"] for p in merged["points"]],
+            [str(d1), str(d2), str(d3)],
+        )
+        self.assertEqual(merged["points"][-1]["close"], 355)
+        self.assertEqual(merged["points"][-1]["high"], 356)
+        self.assertEqual(merged["points"][-1]["low"], 347)
+        self.assertTrue(merged["points"][-1]["live"])
+
+        # Stale live quote older than latest daily bar must never append to the right.
+        stale_stamp = f"{d2.isoformat()}T15:00:00-05:00"
+
+        def fake_rt_stale(self, dataset_id, codes):
+            return {
+                "rows": [
+                    {
+                        "ts_code": "AAPL",
+                        "open": "300",
+                        "high": "305",
+                        "low": "299",
+                        "close": "303",
+                        "source_time": stale_stamp,
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch.object(api, "_proxy_get", new=fake),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt_stale),
+        ):
+            stale_res = await api.instrument_history(
+                api.identity("AAPL", "us", "", ""), "1y"
+            )
+        self.assertEqual(
+            [p["date"] for p in stale_res["points"]],
+            [str(d1), str(d2), str(d3)],
+        )
+        self.assertFalse(stale_res["live"])
+
+    async def test_hk_descending_history_window_and_rt_hk_k_source_time(self):
+        today = date.today()
+        d3 = today - timedelta(days=1)
+        d2 = today - timedelta(days=90)
+        d1 = today - timedelta(days=170)
+        older_1y = today - timedelta(days=300)
+
+        async def fake(path, params=None, **kwargs):
+            if path == "/api/v1/findata/hk/quote/daily":
+                return {
+                    "rows": [
+                        {
+                            "trade_date": d3.strftime("%Y%m%d"),
+                            "open": "602",
+                            "high": "610",
+                            "low": "598",
+                            "close": "605",
+                        },
+                        {
+                            "trade_date": d2.strftime("%Y%m%d"),
+                            "open": "560",
+                            "high": "570",
+                            "low": "555",
+                            "close": "565",
+                        },
+                        {
+                            "trade_date": d1.strftime("%Y%m%d"),
+                            "open": "525",
+                            "high": "528.5",
+                            "low": "490",
+                            "close": "508",
+                        },
+                        {
+                            "trade_date": older_1y.strftime("%Y%m%d"),
+                            "open": "450",
+                            "high": "460",
+                            "low": "445",
+                            "close": "455",
+                        },
+                    ]
+                }
+            if path == "/api/v1/findata/hk/quote/adj-factor":
+                return {
+                    "rows": [
+                        {"trade_date": d3.strftime("%Y%m%d"), "cum_adjfactor": "2"},
+                        {"trade_date": d2.strftime("%Y%m%d"), "cum_adjfactor": "2"},
+                        {"trade_date": d1.strftime("%Y%m%d"), "cum_adjfactor": "2"},
+                        {
+                            "trade_date": older_1y.strftime("%Y%m%d"),
+                            "cum_adjfactor": "1",
+                        },
+                    ]
+                }
+            if path == "/api/v1/findata/hk/quote/realtime":
+                return {
+                    "rows": [
+                        {
+                            "ts_code": "00700.HK",
+                            "open": "606",
+                            "high": "615",
+                            "low": "604",
+                            "close": "612",
+                            "pre_close": "605",
+                            "source_time": f"{today.isoformat()} 15:30:00",
+                            "stale": False,
+                        }
+                    ]
+                }
+            raise AssertionError(path)
+
+        with patch.object(api, "_proxy_get", new=fake):
+            res_6m = await api.instrument_history(
+                api.identity("00700", "hk", "", ""), "6m"
+            )
+            res_1y = await api.instrument_history(
+                api.identity("00700", "hk", "", ""), "1y"
+            )
+        self.assertEqual(
+            [p["date"] for p in res_6m["points"]],
+            [str(d1), str(d2), str(d3), str(today)],
+        )
+        self.assertEqual([p["value"] for p in res_6m["points"][:3]], ["508", "565", "605"])
+        self.assertTrue(res_6m["live"])
+        self.assertEqual(res_6m["points"][-1]["close"], 612)
+        self.assertEqual(res_6m["as_of"], str(today))
+        self.assertEqual(
+            [p["date"] for p in res_1y["points"]],
+            [str(older_1y), str(d1), str(d2), str(d3), str(today)],
+        )
+        self.assertEqual(res_1y["points"][0]["value"], "227.5")
+
+    async def test_all_asset_classes_descending_open_daily_are_strictly_ascending(self):
+        today = date.today()
+        d3 = today - timedelta(days=1)
+        d2 = today - timedelta(days=5)
+        d1 = today - timedelta(days=10)
+        desc_ohlc = [
+            {
+                "trade_date": d3.strftime("%Y%m%d"),
+                "open": "109",
+                "high": "112",
+                "low": "108",
+                "close": "110",
+            },
+            {
+                "trade_date": d2.strftime("%Y%m%d"),
+                "open": "104",
+                "high": "106",
+                "low": "103",
+                "close": "105",
+            },
+            {
+                "trade_date": d1.strftime("%Y%m%d"),
+                "open": "99",
+                "high": "101",
+                "low": "98",
+                "close": "100",
+            },
+        ]
+        seen_paths: dict[str, str] = {}
+
+        async def fake(path, params=None, **kwargs):
+            if "realtime" in path:
+                if path in {"/api/v1/aspd/quote/realtime", "/api/v1/findata/etf/realtime"}:
+                    return {
+                        "rows": [
+                            {
+                                "ts_code": (params or {}).get("symbols"),
+                                "open": "111",
+                                "high": "115",
+                                "low": "110",
+                                "close": "114",
+                                "source_time": f"{today.isoformat()} 14:30:00",
+                            }
+                        ]
+                    }
+                return {"rows": []}
+            seen_paths[str((params or {}).get("ts_code") or path)] = path
+            return {"rows": desc_ohlc}
+
+        from types import SimpleNamespace
+
+        def fake_open_rows(self, dataset_id, **kwargs):
+            if dataset_id == "metal_indicator_daily":
+                return SimpleNamespace(
+                    rows=[
+                        {"trade_date": d3.strftime("%Y%m%d"), "xau_usd": "2650"},
+                        {"trade_date": d2.strftime("%Y%m%d"), "xau_usd": "2620"},
+                        {"trade_date": d1.strftime("%Y%m%d"), "xau_usd": "2600"},
+                    ],
+                    next_cursor=None,
+                    fields=["trade_date", "xau_usd"],
+                )
+            raise AssertionError(dataset_id)
+
+        def fake_rt_empty(self, dataset_id, codes):
+            return {"rows": [], "missing_codes": list(codes)}
+
+        cases = [
+            ("a_share", api.identity("600519", "stock", "SH", ""), "/api/v1/findata/stock/quote/daily", True),
+            ("etf", api.identity("510300", "etf", "SH", ""), "/api/v1/findata/etf/daily", True),
+            ("cn_index", api.resolve_asset_identity("000300.SH").identity, "/api/v1/findata/index/quote/daily", False),
+            ("sw_index", api.resolve_asset_identity("801010.SI").identity, "/api/v1/findata/index/sector/sw", False),
+            ("cb", api.identity("113001", "stock", "SH", ""), "/api/v1/findata/cb/daily", False),
+            ("repo", api.identity("204001", "stock", "SH", ""), "/api/v1/findata/bond/repo", False),
+            ("sge_gold", api.identity("AU9999", "metal", "", ""), "/api/v1/findata/spot/gold/daily", False),
+            ("hk_index", api.AssetIdentity("HK", "HKEX", "index", "on_exchange", "HSI", "test", "explicit"), "/api/v1/findata/index/quote/global", False),
+            ("us_index", api.identity("SPX", "us", "", ""), "/api/v1/findata/index/quote/global", False),
+        ]
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch.object(api, "_proxy_get", new=fake),
+            patch("app.open_financedb.OpenFinanceDbClient.get_rows", new=fake_open_rows),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt_empty),
+        ):
+            for label, asset, expected_source, expect_live in cases:
+                with self.subTest(case=label):
+                    res = await api.instrument_history(asset, "1m")
+                    self.assertEqual(res["source"], expected_source)
+                    dates = [p["date"] for p in res["points"]]
+                    expected_dates = (
+                        [str(d1), str(d2), str(d3), str(today)]
+                        if expect_live
+                        else [str(d1), str(d2), str(d3)]
+                    )
+                    self.assertEqual(dates, expected_dates)
+                    self.assertEqual(res["live"], expect_live)
+                    self.assertEqual(res["as_of"], expected_dates[-1])
+
+            xau = await api.instrument_history(api.identity("XAUUSD", "metal", "", ""), "1m")
+            self.assertEqual([p["date"] for p in xau["points"]], [str(d1), str(d2), str(d3)])
+            self.assertEqual([p["value"] for p in xau["points"]], ["2600", "2620", "2650"])
+
+    async def test_stock_detail_risk_metrics_handle_descending_and_duplicate_daily_rows(self):
+        # Ascending closes: 100 -> 120 -> 90 -> 108 -> max drawdown is (120-90)/120 = 25%.
+        # If evaluated in descending order (108 -> 90 -> 120 -> 100), drawdown would be 16.67%.
+        async def fake_read(path, params=None, **kwargs):
+            if str(path).endswith("/daily-basic"):
+                return {
+                    "rows": [
+                        {
+                            "trade_date": "20261204",
+                            "pe_ttm": "20",
+                            "pb": "5",
+                        }
+                    ]
+                }, None
+            if str(path).endswith("/quote/daily"):
+                return {
+                    "rows": [
+                        {"trade_date": "20261204", "close": "108"},
+                        {"trade_date": "20261203", "close": "90"},
+                        {"trade_date": "20261203", "close": "90"},
+                        {"trade_date": "20261202", "close": "120"},
+                        {"trade_date": "20261201", "close": "100"},
+                    ]
+                }, None
+            if str(path).endswith("/quote/adj-factor"):
+                return {
+                    "rows": [
+                        {"trade_date": "20261204", "adj_factor": "2"},
+                        {"trade_date": "20261203", "adj_factor": "2"},
+                        {"trade_date": "20261202", "adj_factor": "2"},
+                        {"trade_date": "20261201", "adj_factor": "2"},
+                    ]
+                }, None
+            if str(path).endswith("/basic"):
+                return {"rows": [{"name": "贵州茅台"}]}, None
+            return {"rows": []}, None
+
+        from app.open_financedb import OpenFinanceDbError
+
+        with (
+            patch.object(api, "read", side_effect=fake_read),
+            patch(
+                "app.open_financedb.OpenFinanceDbClient.get_rows",
+                side_effect=OpenFinanceDbError("missing_api_key"),
+            ),
+        ):
+            detail = await api.stock_detail(api.identity("600519", "stock", "SH", ""))
+        metrics = {item["key"]: item for item in detail["metrics"]}
+        self.assertEqual(metrics["max_drawdown_250d"]["value"], "25")
+        self.assertIsNotNone(metrics["volatility_250d"]["value"])
+
 
 if __name__ == "__main__":
     unittest.main()
