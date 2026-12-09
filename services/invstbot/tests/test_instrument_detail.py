@@ -186,6 +186,25 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1][0], "/api/v1/realtime/quotes")
         self.assertEqual(calls[1][1]["symbols"], "usBRK.B")
 
+    async def test_us_index_quote_and_history_do_not_read_us_daily(self):
+        calls = []
+
+        async def fake(path, params=None, **kwargs):
+            calls.append((path, params))
+            return {"items": []}
+
+        with patch.object(api, "_proxy_get", new=fake):
+            quote = await api.instrument_quote(api.identity("NDX", "us", "", ""))
+            quote_paths = [path for path, _ in calls]
+            calls.clear()
+            history = await api.instrument_history(api.identity("SPX", "us", "", ""), "1y")
+        self.assertEqual(quote_paths, ["/api/v1/realtime/quotes"])
+        self.assertEqual(quote["quote"]["source"], "fin-data · quote")
+        self.assertNotIn("/api/v1/findata/us/quote/daily", [path for path, _ in calls])
+        self.assertNotIn("/api/v1/web/history", [path for path, _ in calls])
+        self.assertEqual(history["points"], [])
+        self.assertEqual(history["source"], "skipped")
+
     async def test_hk_history_uses_maintained_local_daily_without_yahoo(self):
         today = date.today()
         yesterday = today - timedelta(days=1)

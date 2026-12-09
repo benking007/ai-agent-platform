@@ -390,15 +390,23 @@ def otc(asset):
     return asset.asset_kind == "fund" and asset.listing_type == "off_exchange"
 
 
+def _us_history_is_index(asset) -> bool:
+    from .quotes import is_us_index_symbol
+
+    return is_us_index_symbol(asset.output("ts_code") or "") or is_us_index_symbol(
+        asset.normalized_code or ""
+    )
+
+
 def _equity_quote_request(symbol: str) -> tuple[str, dict]:
     """能对上开放库的现价走对应旧路径，由代理改读开放库。外汇不读。"""
     from .open_cutover import _realtime_target
-    from .quotes import _is_fx_quote_symbol, _is_us_quote_symbol
+    from .quotes import _is_fx_quote_symbol, _is_us_quote_symbol, is_us_index_symbol
 
     text = (symbol or "").strip()
     if not text or _is_fx_quote_symbol(text):
         return "", {}
-    if _is_us_quote_symbol(text):
+    if _is_us_quote_symbol(text) and not is_us_index_symbol(text):
         return "/api/v1/findata/us/quote/daily", {"ts_code": text[2:], "limit": 1}
     target = _realtime_target(text)
     paths = {
@@ -615,6 +623,11 @@ async def instrument_history(
                 basis, source = "adjusted", "yfinance · adjusted daily"
             if fallback_error:
                 errors.append(fallback_error)
+    elif asset.market == "US" and _us_history_is_index(asset):
+        # us_daily 没有指数。指定指数表之前按缺失处理，不另加 fin-data 回退。
+        path = "/api/v1/findata/us/quote/daily"
+        payload, error, points = {"rows": []}, None, []
+        source = "skipped"
     elif asset.market == "US":
         # Maintained us_daily carries unadjusted OHLC. yfinance history is close-only
         # and rate-limits; use it only when the daily feed has no chart.

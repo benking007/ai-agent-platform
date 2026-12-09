@@ -616,6 +616,72 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["source"], "open:realtime")
         fin.assert_not_awaited()
 
+    async def test_shenzhen_000_reads_rt_k_and_shanghai_000_reads_rt_idx_k(self):
+        from app.proxy import quote_batch
+
+        calls = []
+
+        def fake_rt(self, dataset_id, codes):
+            calls.append((dataset_id, list(codes)))
+            code = list(codes)[0]
+            return {
+                "rows": [
+                    {
+                        "ts_code": code,
+                        "close": "10.25",
+                        "pre_close": "10.00",
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=Mock(side_effect=AssertionError("rows"))),
+            patch("app.proxy._fin_data_get", new=AsyncMock()) as fin,
+        ):
+            payload = await quote_batch(symbols="sz000001,sh000001,000001.SZ,000001.SH")
+        self.assertEqual(
+            calls,
+            [("rt_k", ["000001.SZ"]), ("rt_idx_k", ["000001.SH"])],
+        )
+        self.assertEqual({item["quote_source"] for item in payload["items"]}, {"open_financedb:rt_k", "open_financedb:rt_idx_k"})
+        self.assertIsInstance(payload["items"][0]["last"], str)
+        fin.assert_not_awaited()
+
+    async def test_us_indexes_are_not_sent_to_us_daily(self):
+        from app.quotes import classify_watchlist_symbols
+
+        _realtime, us, _precious, pending = classify_watchlist_symbols(
+            ["usNDX", "usSPX", "usDJI", "usIXIC", "usAAPL"]
+        )
+        self.assertEqual(us, ["usAAPL"])
+        self.assertEqual(pending, ["usNDX", "usSPX", "usDJI", "usIXIC"])
+        seen = []
+
+        def fake_rows(self, dataset_id, *, code=None, start=None, end=None, limit=None, **kwargs):
+            seen.append((dataset_id, code))
+            return _Page([])
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=Mock(side_effect=AssertionError("rt"))),
+            patch("app.quotes._proxy_get", new=AsyncMock(return_value={"items": []})) as proxied,
+        ):
+            await fetch_realtime_map(["usNDX", "usSPX", "usDJI", "usAAPL"])
+            hi, lo = await fetch_52w("usNDX", "us")
+        self.assertEqual(seen, [("us_daily", "AAPL")])
+        self.assertIsNone(hi)
+        self.assertIsNone(lo)
+        proxied.assert_awaited()
+        sent = proxied.await_args.args[1]["symbols"]
+        self.assertIn("usNDX", sent)
+        self.assertIn("usSPX", sent)
+        self.assertNotIn("usAAPL", sent)
+
     async def test_precious_reads_rt_precious_and_keeps_table_change_percent(self):
         calls = []
 

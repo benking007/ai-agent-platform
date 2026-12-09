@@ -192,11 +192,44 @@ _DAILY_FALLBACK = {
     "rt_hk_k": ("hk_daily", "pct_chg"),
 }
 _PRECIOUS_CODES = frozenset({"XAUUSD", "XAGUSD", "GC", "AU9999"})
+# us_daily 没有这些指数。金融库指定指数表之前，不向 us_daily 要它们。
+_US_INDEX_TICKERS = frozenset({
+    "NDX",
+    "SPX",
+    "DJI",
+    "DJIA",
+    "IXIC",
+    "RUT",
+    "VIX",
+    "SOX",
+    "COMP",
+    "GSPC",
+    "INDU",
+    "NYA",
+    "OEX",
+    "MID",
+    "INX",
+})
 
 
 def _is_us_quote_symbol(symbol: str) -> bool:
     """自选美股是小写 ``us`` 前缀加代码，例如 ``usAAPL``。``USDCNY`` 这种六个字母不是美股。"""
     return bool(re.fullmatch(r"us[A-Za-z][A-Za-z0-9.\-]*", (symbol or "").strip()))
+
+
+def _us_ticker(symbol: str) -> str:
+    raw = (symbol or "").strip()
+    if raw.lower().startswith("us") and len(raw) > 2 and raw[2].isalpha():
+        raw = raw[2:]
+    body = raw.upper().split(".", 1)[0]
+    if body.startswith("^"):
+        body = body[1:]
+    return body
+
+
+def is_us_index_symbol(symbol: str) -> bool:
+    """美股指数没有 ``us_daily`` 行。``usNDX``、``NDX`` 都算。"""
+    return _us_ticker(symbol) in _US_INDEX_TICKERS
 
 
 def _precious_code(symbol: str) -> str | None:
@@ -260,6 +293,9 @@ def classify_watchlist_symbols(
         if _is_fx_quote_symbol(text):
             continue
         if _is_us_quote_symbol(text):
+            if is_us_index_symbol(text):
+                pending.append(text)
+                continue
             us.append(text)
             continue
         if _realtime_target(text):
@@ -449,6 +485,8 @@ def load_us_daily_quotes(symbols: list[str]) -> dict[str, dict]:
     client = OpenFinanceDbClient()
     out: dict[str, dict] = {}
     for symbol in symbols:
+        if is_us_index_symbol(symbol):
+            continue
         row = _latest_daily(client, "us_daily", _us_daily_code(symbol))
         if row is None:
             continue
@@ -817,6 +855,8 @@ async def _fetch_52w_uncached(symbol: str, kind: str):
     end = date.today()
     start = end - timedelta(days=400)
     if kind == "us":
+        if is_us_index_symbol(symbol):
+            return None, None
         try:
             rows = await _fetch_52w_open_daily("us_daily", _us_daily_code(symbol), start, end)
         except OpenFinanceDbError as exc:
