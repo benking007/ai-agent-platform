@@ -502,12 +502,19 @@ class PublicDataTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_instrument_quote_projection_keeps_price_time_and_delay(self):
         from app import instrument_detail
-        from app.asset_identity import AssetIdentity
-        asset = AssetIdentity("HK", "HKEX", "equity", "common_stock", "00700", "test", "explicit")
-        raw = {"data": [{"symbol": "00700", "name": "腾讯控股", "last": 123.4, "prev_close": 120,
-                         "open": 121, "high": 125, "low": 119, "time": "2026-11-04 10:00:00"}]}
-        with patch.object(instrument_detail, "identity", return_value=asset), patch.object(instrument_detail, "read", new=AsyncMock(return_value=(raw, None))):
+        asset = instrument_detail.identity(symbol="00700", type="hk", market="HK", exchange="")
+        self.assertEqual(asset.output("realtime"), "hk00700")
+        self.assertEqual(asset.output("ts_code"), "00700.HK")
+        raw = {"rows": [{"ts_code": "00700.HK", "name": "腾讯控股", "close": "123.4",
+                         "pre_close": "120", "open": "121", "high": "125", "low": "119",
+                         "time": "2026-11-04 10:00:00"}]}
+        reader = AsyncMock(return_value=(raw, None))
+        with patch.object(instrument_detail, "read", reader):
             shown = await data.query_public_data("quote", {"symbol": "00700", "market": "HK"})
+        path, params = reader.await_args.args[:2]
+        self.assertEqual(path, "/api/v1/findata/hk/quote/realtime")
+        self.assertEqual(params.get("symbols"), "00700.HK")
+        self.assertNotEqual(path, "/api/v1/realtime/quotes")
         self.assertEqual(shown["quote"]["price"], 123.4)
         self.assertEqual(shown["quote"]["name"], "腾讯控股")
         self.assertEqual(shown["quote"]["delay_minutes"], 15)
