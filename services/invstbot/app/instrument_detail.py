@@ -404,7 +404,7 @@ def _equity_quote_request(symbol: str) -> tuple[str, dict]:
     from .quotes import _is_fx_quote_symbol, _is_us_quote_symbol, is_us_index_symbol
 
     text = (symbol or "").strip()
-    if not text or _is_fx_quote_symbol(text):
+    if text and _is_fx_quote_symbol(text):
         return "", {}
     if _is_us_quote_symbol(text) and not is_us_index_symbol(text):
         return "/api/v1/findata/us/quote/daily", {"ts_code": text[2:], "limit": 1}
