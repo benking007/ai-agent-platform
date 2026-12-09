@@ -1390,6 +1390,74 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["quote"]["source"], "open_financedb:rt_precious")
         fin.assert_not_awaited()
 
+    async def test_a_share_000426_detail_quote_extracts_source_time_and_decimal_change_pct(self):
+        calls = []
+
+        def fake_rt(_client, dataset_id, codes):
+            calls.append((dataset_id, list(codes)))
+            return {
+                "rows": [
+                    {
+                        "ts_code": "000426.SZ",
+                        "name": "兴业银锡",
+                        "close": "21.53",
+                        "pre_close": "22.09",
+                        "open": "21.89",
+                        "high": "21.99",
+                        "low": "21.28",
+                        "vol": "123456",
+                        "source_time": "2026-12-09 15:00:00",
+                        "collected_at": "2026-12-09 15:00:05",
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.open_financedb.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch("app.proxy._fin_data_get", new=AsyncMock(side_effect=AssertionError("fin-data"))),
+        ):
+            result = await api.instrument_quote(api.identity("000426", "stock", "CN", "XSHE"))
+
+        self.assertEqual(calls, [("rt_k", ["000426.SZ"])])
+        quote = result["quote"]
+        self.assertTrue(quote["available"])
+        self.assertEqual(quote["price"], 21.53)
+        self.assertEqual(quote["prev_close"], 22.09)
+        self.assertAlmostEqual(quote["change_pct"], -2.5350837483, places=6)
+        self.assertEqual(quote["open"], 21.89)
+        self.assertEqual(quote["high"], 21.99)
+        self.assertEqual(quote["low"], 21.28)
+        self.assertEqual(quote["volume"], 123456.0)
+        self.assertEqual(quote["as_of"], "2026-12-09 15:00:00")
+
+    def test_quote_row_timestamp_fallbacks_for_open_realtime_and_daily(self):
+        asset_cn = api.identity("000426", "stock", "CN", "XSHE")
+        from_collected = api.quote_row(
+            {"close": "21.53", "pre_close": "22.09", "collected_at": "2026-12-09 21:31:00"},
+            asset_cn,
+            "open_financedb:rt_k",
+        )
+        self.assertEqual(from_collected["as_of"], "2026-12-09 21:31:00")
+
+        from_trade_time = api.quote_row(
+            {"close": "2060", "pre_close": "2000", "trade_time": "2026-12-09 15:00:00"},
+            asset_cn,
+            "open_financedb:rt_sw_k",
+        )
+        self.assertEqual(from_trade_time["as_of"], "2026-12-09 15:00:00")
+
+        asset_us = api.identity("AAPL", "us", "US", "")
+        from_trade_date = api.quote_row(
+            {"close": "204", "pre_close": "200", "pct_chg": "2", "trade_date": "20261209"},
+            asset_us,
+            "open_financedb:us_daily",
+        )
+        self.assertEqual(from_trade_date["as_of"], "20261209")
+        self.assertEqual(from_trade_date["change_pct"], 2.0)
+
     def test_membership_is_account_scoped_and_not_selected_group_scoped(self):
         cursor = MagicMock()
         cursor.fetchone.return_value = {

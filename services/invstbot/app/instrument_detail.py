@@ -340,12 +340,14 @@ def metric(
 
 
 def quote_row(row, asset, source, *, nav=False):
-    price = (
-        number(first(row, "unit_nav", "nav"))
+    raw_price = (
+        first(row, "unit_nav", "nav")
         if nav
-        else number(first(row, "last", "price", "current_price", "close"))
+        else first(row, "last", "price", "current_price", "close")
     )
-    prev = number(first(row, "prev_close", "pre_close", "last_close"))
+    raw_prev = first(row, "prev_close", "pre_close", "last_close")
+    price = number(raw_price)
+    prev = number(raw_prev)
     change = number(
         first(
             row,
@@ -356,16 +358,20 @@ def quote_row(row, asset, source, *, nav=False):
             "pct_chg",
         )
     )
-    if change is None and price is not None and prev is not None and prev > 0:
-        change = (price / prev - 1) * 100
+    if change is None:
+        price_dec = _as_decimal(raw_price)
+        prev_dec = _as_decimal(raw_prev)
+        if price_dec is not None and prev_dec is not None and prev_dec > 0:
+            change = float((price_dec / prev_dec - Decimal(1)) * Decimal(100))
     stamp = first(
         row,
         "quote_time",
-        "time",
         "source_time",
-        "collected_at",
+        "trade_time",
+        "time",
         "updated_at",
         "datetime",
+        "collected_at",
         "fetched_at",
         "_fetched_at",
         *(("nav_date", "date", "trade_date") if nav else ("date", "trade_date")),
@@ -380,7 +386,7 @@ def quote_row(row, asset, source, *, nav=False):
         "open": number(first(row, "open", "open_price")),
         "high": number(first(row, "high", "high_price")),
         "low": number(first(row, "low", "low_price")),
-        "volume": number(row.get("volume")),
+        "volume": number(first(row, "volume", "vol")),
         "amount": number(row.get("amount")),
         "as_of": str(stamp) if stamp else None,
         "source": source,
@@ -720,11 +726,12 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
             if isinstance(payload, dict) and not first(
                 row,
                 "quote_time",
-                "time",
                 "source_time",
-                "collected_at",
+                "trade_time",
+                "time",
                 "updated_at",
                 "datetime",
+                "collected_at",
                 "trade_date",
             ):
                 fetched = payload.get("fetched_at")
