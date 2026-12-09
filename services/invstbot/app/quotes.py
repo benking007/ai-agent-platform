@@ -178,7 +178,7 @@ def _decimal(value: Any) -> Decimal | None:
 
 def _change_text(close: Any, prev: Any) -> str | None:
     left, right = _decimal(close), _decimal(prev)
-    if left is None or right is None or right == 0:
+    if left is None or right is None or right <= 0:
         return None
     text = format((left / right - Decimal(1)) * Decimal(100), "f")
     if "." in text:
@@ -186,8 +186,26 @@ def _change_text(close: Any, prev: Any) -> str | None:
     return text or "0"
 
 
+def _change_amount_text(close: Any, prev: Any) -> str | None:
+    left, right = _decimal(close), _decimal(prev)
+    if left is None or right is None or right <= 0:
+        return None
+    text = format(left - right, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
 def _given(value: Any) -> bool:
     return value is not None and value != ""
+
+
+def _first_given(row: dict, *keys: str) -> Any:
+    for key in keys:
+        value = row.get(key)
+        if _given(value):
+            return value
+    return None
 
 
 _DAILY_FALLBACK = {
@@ -198,6 +216,7 @@ _DAILY_FALLBACK = {
     # 404 或没有快照时仍退日线，不退 fin-data。开关打开后 404 应消失，退路留着。
     "rt_idx_k": ("index_daily", "pct_chg"),
     "rt_sw_k": ("sw_daily", "pct_change"),
+    "rt_cb_k": ("cb_daily", "pct_chg"),
 }
 _BSE_MAP: dict[str, str] | None = None
 # rt_global_idx 固定名单。别名折到规范代码后再请求；返回行的 ts_code 是请求代码。
@@ -435,33 +454,45 @@ def _daily_window(dataset_id: str, code: str, start: str, end: str) -> list[dict
 
 
 def _quote_from_realtime(symbol: str, row: dict, dataset_id: str) -> dict:
-    close = row.get("close")
-    prev = row.get("pre_close")
+    close = _first_given(row, "close", "last", "price")
+    prev = _first_given(row, "pre_close", "prev_close", "last_close")
+    pct = _change_text(close, prev)
+    if pct is None:
+        pct = _first_given(row, "change_percent", "pct_chg", "pct_change", "change_pct")
+    change = row.get("change")
+    if not _given(change):
+        change = _change_amount_text(close, prev)
     return {
         "symbol": symbol,
         "last": close,
         "prev_close": prev,
-        "change": None,
-        "change_percent": _change_text(close, prev),
+        "change": change,
+        "change_percent": pct,
         "open": row.get("open"),
         "high": row.get("high"),
         "low": row.get("low"),
         "name": row.get("name"),
-        "time": row.get("source_time") or row.get("collected_at"),
+        "time": row.get("source_time") or row.get("trade_time") or row.get("collected_at"),
         "quote_source": f"open_financedb:{dataset_id}",
     }
 
 
 def _quote_from_daily(symbol: str, row: dict, pct_field: str, source: str) -> dict:
-    pct = row.get(pct_field)
+    close = row.get("close")
+    prev = row.get("pre_close")
+    pct = _first_given(row, pct_field, "pct_chg", "pct_change", "change_percent", "change_pct")
     if not _given(pct):
-        pct = _change_text(row.get("close"), row.get("pre_close"))
+        pct = _change_text(close, prev)
+    change = row.get("change")
+    if not _given(change):
+        change = _change_amount_text(close, prev)
     return {
         "symbol": symbol,
-        "last": row.get("close"),
-        "prev_close": row.get("pre_close"),
-        "change": None,
+        "last": close,
+        "prev_close": prev,
+        "change": change,
         "change_percent": pct,
+        "open": row.get("open"),
         "high": row.get("high"),
         "low": row.get("low"),
         "name": row.get("name"),
@@ -590,12 +621,20 @@ def load_precious_quotes(symbols: list[str]) -> tuple[list[dict], dict[str, dict
             or not _given(row.get("current_price"))
         ):
             continue
+        price = row.get("current_price")
+        prev = row.get("last_close")
+        pct = row.get("change_percent")
+        if not _given(pct):
+            pct = _change_text(price, prev)
+        change = row.get("change")
+        if not _given(change):
+            change = _change_amount_text(price, prev)
         quotes[symbol.strip().lower()] = {
             "symbol": symbol,
-            "last": row.get("current_price"),
-            "prev_close": row.get("last_close"),
-            "change": row.get("change"),
-            "change_percent": row.get("change_percent"),
+            "last": price,
+            "prev_close": prev,
+            "change": change,
+            "change_percent": pct,
             "high": row.get("high"),
             "low": row.get("low"),
             "name": row.get("name"),
@@ -861,6 +900,52 @@ def _cached_quote_symbols(items: list[dict]) -> list[str]:
     return found
 
 
+def _enrich_quote_changes(row: dict) -> dict:
+    """补齐实时/缓存行情中的涨跌额与涨跌幅（保持 Decimal 精度，不改写原始 dict）。"""
+    out = dict(row)
+    close = _first_given(out, "last", "close", "price")
+    prev = _first_given(out, "prev_close", "pre_close", "last_close")
+    if not _given(out.get("change_percent")):
+        pct = _first_given(out, "change_pct", "pct_chg", "pct_change")
+        if not _given(pct):
+            pct = _change_text(close, prev)
+        if _given(pct):
+            out["change_percent"] = pct
+    if not _given(out.get("change")):
+        delta = _change_amount_text(close, prev)
+        if _given(delta):
+            out["change"] = delta
+    if not _given(out.get("quote_source")) and _given(out.get("source")):
+        out["quote_source"] = out["source"]
+    return out
+
+
+def _load_a_share_daily_fallback(
+    symbols: list[str],
+    *,
+    client: OpenFinanceDbClient | None = None,
+) -> dict[str, dict]:
+    """A 股实时快照缺失或陈旧时，按 open_financedb:daily 补齐最新收盘价与涨跌幅。"""
+    if not symbols:
+        return {}
+    api = client or OpenFinanceDbClient()
+    mapped: dict[str, dict] = {}
+    for symbol in symbols:
+        open_code = a_share_equity_open_code(symbol)
+        if not open_code:
+            continue
+        try:
+            daily = _latest_daily(api, "daily", open_code)
+        except OpenFinanceDbError as exc:
+            logger.info("a_share daily fallback skip %s: %s", open_code, exc)
+            continue
+        if daily and _given(daily.get("close")):
+            mapped[symbol.strip().lower()] = _quote_from_daily(
+                symbol, daily, "pct_chg", "open_financedb:daily"
+            )
+    return mapped
+
+
 async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
     parts = [s.strip() for s in symbols if s and s.strip()]
     if not parts:
@@ -881,7 +966,40 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
             if a_share:
                 opened = await asyncio.to_thread(_fetch_open_realtime, a_share)
                 partial = bool(opened.get("partial") or opened.get("failed_batches"))
-                qmap.update(opened.get("items_by_symbol") or {})
+                raw_items = opened.get("items_by_symbol") or {}
+                missing_codes = {
+                    str(code).strip().upper()
+                    for code in (opened.get("missing_codes") or [])
+                    if code
+                }
+                need_daily: list[str] = []
+                enriched: dict[str, dict] = {}
+                for symbol in a_share:
+                    key = symbol.strip().lower()
+                    row = raw_items.get(key)
+                    if isinstance(row, dict):
+                        has_price = _given(_first_given(row, "last", "close", "price"))
+                        if row.get("stale") or not has_price:
+                            need_daily.append(symbol)
+                        if has_price:
+                            enriched[key] = _enrich_quote_changes(row)
+                    else:
+                        open_code = (a_share_equity_open_code(symbol) or "").upper()
+                        if open_code in missing_codes or not partial:
+                            need_daily.append(symbol)
+                for key, row in raw_items.items():
+                    if (
+                        key not in enriched
+                        and isinstance(row, dict)
+                        and _given(_first_given(row, "last", "close", "price"))
+                    ):
+                        enriched[key] = _enrich_quote_changes(row)
+                if need_daily:
+                    fallback = await asyncio.to_thread(
+                        _load_a_share_daily_fallback, need_daily
+                    )
+                    enriched.update(fallback)
+                qmap.update(enriched)
             if other:
                 realtime, us, precious, indexes, _pending = classify_watchlist_symbols(other)
                 if realtime:
@@ -1112,18 +1230,26 @@ async def _fetch_52w_uncached(symbol: str, kind: str):
 
 def _row_from_quote(item: dict, quote: dict | None, high_52w, low_52w) -> dict:
     q = quote or {}
+    price = _first_given(q, "last", "price", "close")
+    prev = _first_given(q, "prev_close", "pre_close", "last_close")
+    change = q.get("change")
+    if not _given(change):
+        change = _change_amount_text(price, prev)
+    change_pct = _first_given(
+        q, "change_percent", "change_pct", "pct_chg", "pct_change"
+    )
+    if not _given(change_pct):
+        change_pct = _change_text(price, prev)
     return {
         "symbol": item["symbol"],
         "item_id": item.get("id"),
         "name": item.get("name") or q.get("name"),
-        "price": _as_stored(q.get("last") if q.get("last") is not None else q.get("price")),
-        "change": _as_stored(q.get("change")),
-        "change_pct": _as_stored(
-            q.get("change_percent") if q.get("change_percent") is not None else q.get("change_pct")
-        ),
+        "price": _as_stored(price),
+        "change": _as_stored(change),
+        "change_pct": _as_stored(change_pct),
         "market_cap": _num(q.get("market_cap")),
-        "day_high": _as_stored(q.get("high") if q.get("high") is not None else q.get("day_high")),
-        "day_low": _as_stored(q.get("low") if q.get("low") is not None else q.get("day_low")),
+        "day_high": _as_stored(_first_given(q, "high", "day_high")),
+        "day_low": _as_stored(_first_given(q, "low", "day_low")),
         "high_52w": high_52w,
         "low_52w": low_52w,
         "updated_at": now_iso(),
