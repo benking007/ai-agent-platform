@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -568,14 +569,22 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
                 ]
             )
 
+        def fake_rt(self, dataset_id, codes):
+            seen.append(("rt", dataset_id, list(codes)))
+            return {"rows": [], "missing_codes": list(codes)}
+
         with (
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
-            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=Mock(side_effect=AssertionError("rt"))),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
             patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
         ):
             got = await fetch_realtime_map(["usAAPL", "whUSDCNY", "EURUSD", "USDCNY"])
-        self.assertEqual(seen, [("us_daily", "AAPL", 1)])
+        self.assertIn(("rt", "rt_us_k", ["AAPL"]), seen)
+        self.assertEqual(
+            [item for item in seen if item[0] != "rt"],
+            [("us_daily", "AAPL", 1)],
+        )
         self.assertEqual(got["usaapl"]["last"], "190.10")
         self.assertEqual(got["usaapl"]["change_percent"], "1.117")
         self.assertEqual(got["usaapl"]["quote_source"], "open_financedb:us_daily")
@@ -601,10 +610,13 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
                 ]
             )
 
+        def fake_rt(self, dataset_id, codes):
+            return {"rows": [], "missing_codes": list(codes)}
+
         with (
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
-            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=Mock(side_effect=AssertionError("rt"))),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
             patch("app.proxy._fin_data_get", new=AsyncMock()) as fin,
         ):
             payload = await quote_batch(symbols="usAAPL,whUSDCNY,EURUSD")
@@ -654,33 +666,37 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
     async def test_us_indexes_are_not_sent_to_us_daily(self):
         from app.quotes import classify_watchlist_symbols
 
-        _realtime, us, _precious, pending = classify_watchlist_symbols(
-            ["usNDX", "usSPX", "usDJI", "usIXIC", "usAAPL"]
+        _realtime, us, _precious, indexes, pending = classify_watchlist_symbols(
+            ["usNDX", "usSPX", "usDJI", "usIXIC", "usAAPL", "usRUT", "usVIX"]
         )
         self.assertEqual(us, ["usAAPL"])
-        self.assertEqual(pending, ["usNDX", "usSPX", "usDJI", "usIXIC"])
+        self.assertEqual(indexes, ["usNDX", "usSPX", "usDJI", "usIXIC"])
+        self.assertEqual(pending, [])
         seen = []
 
         def fake_rows(self, dataset_id, *, code=None, start=None, end=None, limit=None, **kwargs):
             seen.append((dataset_id, code))
             return _Page([])
 
+        def fake_rt(self, dataset_id, codes):
+            seen.append(("rt", dataset_id, list(codes)))
+            return {"rows": [], "missing_codes": list(codes)}
+
         with (
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
-            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=Mock(side_effect=AssertionError("rt"))),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
             patch("app.quotes._proxy_get", new=AsyncMock(return_value={"items": []})) as proxied,
         ):
-            await fetch_realtime_map(["usNDX", "usSPX", "usDJI", "usAAPL"])
+            await fetch_realtime_map(["usNDX", "usSPX", "usDJI", "usAAPL", "usRUT"])
             hi, lo = await fetch_52w("usNDX", "us")
-        self.assertEqual(seen, [("us_daily", "AAPL")])
+        self.assertIn(("rt", "rt_global_idx", ["NDX", "SPX", "DJI"]), seen)
+        self.assertIn(("us_daily", "AAPL"), seen)
+        self.assertNotIn(("us_daily", "NDX"), seen)
+        self.assertNotIn(("us_daily", "RUT"), seen)
         self.assertIsNone(hi)
         self.assertIsNone(lo)
-        proxied.assert_awaited()
-        sent = proxied.await_args.args[1]["symbols"]
-        self.assertIn("usNDX", sent)
-        self.assertIn("usSPX", sent)
-        self.assertNotIn("usAAPL", sent)
+        proxied.assert_not_awaited()
 
     async def test_etf_prefixes_bse_mapping_and_sw_fallback(self):
         from types import SimpleNamespace
@@ -689,7 +705,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
         from app.quotes import _BSE_MAP, classify_watchlist_symbols, load_watchlist_open_quotes
         import app.quotes as quotes
 
-        realtime, _us, _precious, pending = classify_watchlist_symbols(
+        realtime, _us, _precious, _indexes, pending = classify_watchlist_symbols(
             ["sh501018", "sh508000", "sz180101", "sh880001", "sh900901", "sz131810", "bj830001", "801010.SI"]
         )
         self.assertIn("sh501018", realtime)
@@ -764,37 +780,44 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
         _REALTIME_QUOTES_CACHE.clear()
         calls = []
 
+        fresh = datetime.now(timezone.utc).isoformat()
+
         def fake_rt(self, dataset_id, codes):
             calls.append(("rt", dataset_id, list(codes)))
-            if dataset_id == "rt_hk_k" and list(codes) == ["02800.HK"]:
-                return {
-                    "rows": [
-                        {
-                            "ts_code": "02800.HK",
-                            "close": "20",
-                            "pre_close": "19",
-                            "stale": False,
-                        }
-                    ],
-                    "missing_codes": [],
-                }
-            raise AssertionError((dataset_id, list(codes)))
+            if dataset_id != "rt_global_idx":
+                raise AssertionError((dataset_id, list(codes)))
+            rows = []
+            missing = []
+            for code in codes:
+                if code == "SPX":
+                    missing.append(code)
+                    continue
+                rows.append(
+                    {
+                        "ts_code": code,
+                        "close": "20" if code == "HSI" else "100",
+                        "pre_close": "19" if code == "HSI" else "99",
+                        "collected_at": fresh,
+                        "stale": False,
+                    }
+                )
+            return {"rows": rows, "missing_codes": missing}
 
         def fake_rows(self, dataset_id, **kwargs):
-            calls.append(("rows", dataset_id, kwargs.get("code")))
-            if dataset_id == "index_global" and kwargs.get("code") in {"NDX", "SPX"}:
-                if kwargs.get("code") == "SPX":
-                    return SimpleNamespace(rows=[], next_cursor=None, fields=[])
+            calls.append(("rows", dataset_id, kwargs.get("code"), kwargs.get("limit")))
+            if dataset_id == "index_global" and kwargs.get("code") == "NDX":
                 return SimpleNamespace(
                     rows=[{"trade_date": "20261209", "close": "20000", "pct_chg": "0.8"}],
                     next_cursor=None,
                     fields=[],
                 )
+            if dataset_id == "index_global":
+                return SimpleNamespace(rows=[], next_cursor=None, fields=[])
             raise AssertionError((dataset_id, kwargs.get("code")))
 
         async def soft(url, params=None, **kwargs):
             calls.append(("fin", url, params))
-            return {"items": [{"symbol": "usDJI", "change_percent": 1}]}
+            return {"items": []}
 
         client = FundDataClient.__new__(FundDataClient)
         client.fin_base = "http://fin.invalid"
@@ -805,17 +828,115 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
             patch("app.fund_estimate._soft_get", new=soft),
         ):
             out = await client.realtime_quotes(["hkHSI", "usNDX", "usSPX", "usDJI"])
-        self.assertEqual(out["hkHSI"]["quote_source"], "open_financedb:rt_hk_k:02800.HK")
-        self.assertEqual(out["usNDX"]["change_percent"], "0.8")
+        self.assertEqual(out["hkHSI"]["quote_source"], "open_financedb:rt_global_idx")
+        self.assertNotIn("02800", str(calls))
+        self.assertEqual(out["usDJI"]["quote_source"], "open_financedb:rt_global_idx")
+        self.assertEqual(out["usNDX"]["quote_source"], "open_financedb:rt_global_idx")
         self.assertNotIn("usSPX", out)
         self.assertNotIn("IXIC", str(calls))
-        fin_symbols = [
-            (params or {}).get("symbols")
-            for kind, _url, params in calls
-            if kind == "fin"
-        ]
-        self.assertEqual(fin_symbols, ["usDJI"])
+        self.assertTrue(all(call[0] != "fin" for call in calls))
+        self.assertTrue(
+            all(call[3] is None or call[3] <= 1000 for call in calls if call[0] == "rows")
+        )
         _REALTIME_QUOTES_CACHE.clear()
+
+    async def test_hk_index_older_than_20_minutes_uses_daily_and_alias_maps_to_canonical(self):
+        from types import SimpleNamespace
+
+        from app.quotes import load_global_index_quotes
+
+        old = (datetime.now(timezone.utc) - timedelta(minutes=25)).isoformat()
+        fresh = datetime.now(timezone.utc).isoformat()
+        calls = []
+
+        def fake_rt(self, dataset_id, codes):
+            calls.append((dataset_id, list(codes)))
+            rows = []
+            for code in codes:
+                rows.append(
+                    {
+                        "ts_code": code,
+                        "close": "18000" if code == "HSI" else "40000",
+                        "pre_close": "17900" if code == "HSI" else "39900",
+                        "collected_at": old if code == "HSI" else fresh,
+                        "stale": code == "DJI",
+                    }
+                )
+            return {"rows": rows, "missing_codes": []}
+
+        def fake_rows(self, dataset_id, **kwargs):
+            limit = kwargs.get("limit") or 1
+            if limit > 1000:
+                raise AssertionError(limit)
+            if dataset_id != "index_global" or kwargs.get("code") != "HSI":
+                raise AssertionError((dataset_id, kwargs.get("code")))
+            return SimpleNamespace(
+                rows=[{"trade_date": "20261209", "close": "17000", "pct_chg": "0.2"}],
+                next_cursor=None,
+                fields=[],
+            )
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+        ):
+            got = load_global_index_quotes(["hkHSI", "usDJIA", "usCOMP", "usINX"])
+        self.assertEqual(calls, [("rt_global_idx", ["HSI", "DJI", "IXIC", "SPX"])])
+        self.assertEqual(got["hkhsi"]["quote_source"], "open_financedb:index_global")
+        self.assertEqual(got["usdjia"]["quote_source"], "open_financedb:rt_global_idx")
+        self.assertEqual(got["uscomp"]["quote_source"], "open_financedb:rt_global_idx")
+        self.assertEqual(got["uscomp"]["symbol"], "usCOMP")
+        self.assertEqual(got["usinx"]["quote_source"], "open_financedb:rt_global_idx")
+
+    async def test_us_k_snapshot_replaces_us_daily_and_missing_snapshot_does_not_call_fin_data(self):
+        from app.quotes import load_us_quotes
+
+        def fake_rt(self, dataset_id, codes):
+            if dataset_id != "rt_us_k" or list(codes) != ["AAPL", "MSFT"]:
+                raise AssertionError((dataset_id, list(codes)))
+            return {
+                "rows": [
+                    {
+                        "ts_code": "AAPL",
+                        "close": "191.20",
+                        "pre_close": "190.00",
+                        "open": "190.50",
+                        "high": "192.00",
+                        "low": "190.10",
+                        "stale": True,
+                    }
+                ],
+                "missing_codes": ["MSFT"],
+            }
+
+        def fake_rows(self, dataset_id, **kwargs):
+            if (dataset_id, kwargs.get("code")) != ("us_daily", "MSFT"):
+                raise AssertionError((dataset_id, kwargs.get("code")))
+            if (kwargs.get("limit") or 1) > 1000:
+                raise AssertionError(kwargs.get("limit"))
+            return _Page(
+                [
+                    {
+                        "close": "400",
+                        "pre_close": "390",
+                        "pct_change": "2.5",
+                        "trade_date": "20261208",
+                    }
+                ]
+            )
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+        ):
+            got = load_us_quotes(["usAAPL", "usMSFT"])
+        self.assertEqual(got["usaapl"]["quote_source"], "open_financedb:rt_us_k")
+        self.assertEqual(got["usaapl"]["open"], "190.50")
+        self.assertEqual(got["usmsft"]["quote_source"], "open_financedb:us_daily")
+        proxied.assert_not_called()
 
     async def test_precious_reads_rt_precious_and_keeps_table_change_percent(self):
         calls = []

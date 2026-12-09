@@ -424,11 +424,11 @@ def _equity_quote_request(symbol: str) -> tuple[str, dict]:
             return "", {}
         return "/api/v1/aspd/quote/realtime", {"symbols": mapped}
     named = global_index_code(text) if text else None
-    if named in {"NDX", "SPX"}:
+    if named:
+        # 盘中由 rt_global_idx 处理。这里只给日线，NDX 不换成 IXIC。
         return "/api/v1/findata/index/quote/global", {"ts_code": named, "limit": 1}
     if text and _is_us_quote_symbol(text) and is_us_index_symbol(text):
-        # 待金融库上线：rt_global_idx。NDX、SPX 已改 index_global。
-        return "/api/v1/realtime/quotes", {"symbols": text}
+        return "", {}
     if text and _is_us_quote_symbol(text):
         return "/api/v1/findata/us/quote/daily", {"ts_code": text[2:], "limit": 1}
     target = _realtime_target(text) if text else None
@@ -442,7 +442,7 @@ def _equity_quote_request(symbol: str) -> tuple[str, dict]:
         return paths[target[0]], {"symbols": target[1]}
     if not text:
         return "/api/v1/realtime/quotes", {"symbols": text}
-    # 待金融库上线：rt_us_k、rt_global_idx。对不上已开放表的标的暂时仍读 fin-data。
+    # 对不上已开放表的标的暂时仍读 fin-data。美股和港美指数不走这里。
     return "/api/v1/realtime/quotes", {"symbols": text}
 
 
@@ -620,7 +620,7 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
         )
         row["nav_date"] = first(row, "nav_date", "date", "trade_date")
         result = quote_row(row, asset, "iFund · NAV", nav=True)
-    elif asset.asset_kind == "metal" and asset.normalized_code in {"XAUUSD", "AU9999"}:
+    elif asset.asset_kind == "metal" and asset.normalized_code in {"XAUUSD", "AU9999", "AUTD"}:
         from .quotes import load_precious_quotes
 
         code = asset.normalized_code
@@ -639,32 +639,8 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
             "retryable": True,
         }
     elif asset.asset_kind == "metal":
-        # 待金融库上线：rt_precious 的 AUTD。上线前仍读现在的 fin-data。
-        key = "gds_AUTD" if asset.normalized_code == "AUTD" else asset.normalized_code
-        path = "/api/v1/realtime/precious-metals"
-        payload, error = await read(path, {"products": key}, timeout=8)
-        row = next(
-            (
-                r
-                for r in rows(payload)
-                if str(
-                    first(r, "product_key", "product", "symbol", "code") or ""
-                ).upper()
-                == key.upper()
-            ),
-            None,
-        )
-        if row is None and len(rows(payload)) == 1:
-            row = rows(payload)[0]
-        row = dict(row or {})
-        flags = row.get("field_flags") or {}
-        close_flag = flags.get("last_close") or {}
-        if close_flag and not (
-            close_flag.get("trusted") is True
-            and close_flag.get("status") in {"source_value", "jin.js_overlay"}
-        ):
-            row.pop("last_close", None)
-        result = quote_row(row, asset, path)
+        result = quote_row({}, asset, "skipped")
+        error = {"source": "rt_precious", "code": "unavailable", "retryable": True}
     else:
         symbol = asset.output("realtime")
         from .open_cutover import _realtime_target
@@ -673,6 +649,7 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
         sw = _realtime_target(symbol or "")
         if sw and sw[0] == "rt_sw_k":
             # 申万先读 rt_sw_k。404 或没有快照时 load 会退 sw_daily，不退 fin-data。
+            # rt_idx_k 同样：404 退日线，不另做用户授权。
             _raw, mapped = load_watchlist_open_quotes([symbol])
             row = mapped.get((symbol or "").strip().lower(), {})
             return {
@@ -680,6 +657,49 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
                 "quote": quote_row(row, asset, row.get("quote_source") or "open_financedb:rt_sw_k"),
                 "errors": [],
             }
+        from .quotes import (
+            _is_us_quote_symbol,
+            global_index_code,
+            is_us_index_symbol,
+            load_global_index_quotes,
+            load_us_k_quotes,
+        )
+
+        if global_index_code(symbol or ""):
+            try:
+                mapped = await asyncio.to_thread(load_global_index_quotes, [symbol])
+            except Exception:  # noqa: BLE001
+                mapped = {}
+            row = mapped.get((symbol or "").strip().lower(), {})
+            result = quote_row(
+                row, asset, row.get("quote_source") or "open_financedb:rt_global_idx"
+            )
+            return {
+                "instrument": subject(asset),
+                "quote": result,
+                "errors": [] if result["available"] else [{
+                    "source": "rt_global_idx",
+                    "code": "unavailable",
+                    "retryable": True,
+                }],
+            }
+        if symbol and _is_us_quote_symbol(symbol) and not is_us_index_symbol(symbol):
+            try:
+                mapped = await asyncio.to_thread(load_us_k_quotes, [symbol])
+            except Exception:  # noqa: BLE001
+                mapped = {}
+            row = mapped.get(symbol.strip().lower())
+            if row:
+                result = quote_row(row, asset, row.get("quote_source") or "open_financedb:rt_us_k")
+                return {
+                    "instrument": subject(asset),
+                    "quote": result,
+                    "errors": [] if result["available"] else [{
+                        "source": "rt_us_k",
+                        "code": "unavailable",
+                        "retryable": True,
+                    }],
+                }
         path, params = _equity_quote_request(symbol)
         if not path:
             result = quote_row({}, asset, "skipped")
@@ -821,10 +841,10 @@ async def instrument_history(
         named = global_index_code(asset.output("ts_code") or "") or global_index_code(
             asset.normalized_code or ""
         )
-        if named == "HSI":
-            # 恒指日线读 index_global。盘中涨跌幅在基金估算里用 02800.HK。
+        if named:
+            # 港股指数日线读 index_global。盘中涨跌幅读 rt_global_idx，不再用 02800.HK。
             path = "/api/v1/findata/index/quote/global"
-            payload, error = await read(path, {**params, "ts_code": "HSI"})
+            payload, error = await read(path, {**params, "ts_code": named})
             points = _series_points(payload)
             source = path
             if len(points) < 2:
@@ -848,14 +868,14 @@ async def instrument_history(
             error = None
             basis = "qfq" if points else "unadjusted"
             source = path
-            # 待金融库上线：rt_global_idx。恒生科技、国企指数没有写明的替代代码，不另造请求。
     elif asset.market == "US" and _us_history_is_index(asset):
-        from .quotes import global_index_code
+        from .quotes import GLOBAL_INDEX_CODES, global_index_code
 
         named = global_index_code(asset.output("ts_code") or "") or global_index_code(
             asset.normalized_code or ""
         )
-        if named in {"NDX", "SPX"}:
+        if named in GLOBAL_INDEX_CODES:
+            # 日线仍读 index_global。NDX 没有日线就缺着，不换成 IXIC。
             path = "/api/v1/findata/index/quote/global"
             payload, error = await read(path, {**params, "ts_code": named})
             points = _series_points(payload)
@@ -863,7 +883,6 @@ async def instrument_history(
             if len(points) < 2:
                 points = []
         else:
-            # 待金融库上线：rt_global_idx。us_daily 没有指数，NDX 读不到也不换成 IXIC。
             path = "/api/v1/findata/index/quote/global"
             payload, error, points = {"rows": []}, None, []
             source = "skipped"
@@ -905,8 +924,25 @@ async def instrument_history(
     if len(points) < 2:
         points = []
     live_as_of = None
-    # 日线少于两个点就当暂无数据。美股当天那根等 rt_us_k，上线前留空。
-    if asset.asset_kind != "metal" and not otc(asset) and points and asset.market != "US":
+    # 日线少于两个点就当暂无数据。美股当天那根只用 rt_us_k 的开高低收，没有快照就留空。
+    if (
+        asset.market == "US"
+        and not otc(asset)
+        and points
+        and not _us_history_is_index(asset)
+    ):
+        from .quotes import load_us_k_quotes
+
+        symbol = asset.output("realtime") or asset.normalized_code
+        try:
+            mapped = await asyncio.to_thread(load_us_k_quotes, [symbol])
+        except Exception:  # noqa: BLE001
+            mapped = {}
+        row = mapped.get(str(symbol).strip().lower()) or {}
+        if all(row.get(key) not in (None, "") for key in ("last", "open", "high", "low")):
+            live_quote = quote_row(row, asset, row.get("quote_source") or "open_financedb:rt_us_k")
+            points, live_as_of = merge_live_candle(points, live_quote, "US", start)
+    elif asset.asset_kind != "metal" and not otc(asset) and points and asset.market != "US":
         try:
             live = await instrument_quote(asset)
         except Exception:
@@ -1383,6 +1419,153 @@ def _put_metric(metrics, key, value, **extra):
     metrics.append({"key": key, "value": value, "available": True, **extra})
 
 
+async def _open_table_rows(
+    dataset_id: str,
+    *,
+    code: str | None = None,
+    limit: int = 20,
+    min_rows: int = 1,
+) -> tuple[list[dict], bool]:
+    """读开放库一页。第二个值表示表空、历史太短或暂时读不到。
+
+    为真时调用方继续原来的 fin-data。待回补。``limit`` 不超过 1000。
+    空表不当成故障。
+    """
+    from .open_financedb import OpenFinanceDbClient, OpenFinanceDbError
+
+    cap = min(max(int(limit), 1), 1000)
+    floor = min(max(int(min_rows), 1), cap)
+
+    def load():
+        client = OpenFinanceDbClient()
+        probe = client.get_rows(dataset_id, limit=floor)
+        got = [row for row in probe.rows if isinstance(row, dict)]
+        if len(got) < floor:
+            return [], True
+        if not code:
+            if cap == floor:
+                return got, False
+            page = client.get_rows(dataset_id, limit=cap)
+            return [row for row in page.rows if isinstance(row, dict)], False
+        page = client.get_rows(dataset_id, code=code, limit=cap)
+        return [row for row in page.rows if isinstance(row, dict)], False
+
+    try:
+        return await asyncio.to_thread(load)
+    except OpenFinanceDbError:
+        return [], True
+
+
+def _sw_industry(members: list[dict]) -> tuple[str, str, str]:
+    current = [
+        row
+        for row in members
+        if str(row.get("is_new") or "Y").upper() in {"Y", "1", "TRUE"}
+    ]
+    row = (current or members or [{}])[0]
+    if row.get("l2_code"):
+        return str(row.get("l2_code")), str(row.get("l2_name") or ""), "L2"
+    if row.get("l1_code"):
+        return str(row.get("l1_code")), str(row.get("l1_name") or ""), "L1"
+    return "", "", ""
+
+
+def _peer_samples(row: dict, ind_name: str, level: str) -> list[dict]:
+    """用行业极值里点名的代码，不在客户端另造龙头名单。"""
+    samples = []
+    low = str(row.get("pe_min_code") or "").strip()
+    high = str(row.get("pe_max_code") or "").strip()
+    if low:
+        samples.append(
+            {
+                "symbol": low,
+                "name": None,
+                "pe": _decimal_text(row.get("pe_min")),
+                "pb": None,
+                "roe": None,
+            }
+        )
+    if high and high != low:
+        samples.append(
+            {
+                "symbol": high,
+                "name": None,
+                "pe": _decimal_text(row.get("pe_max")),
+                "pb": None,
+                "roe": None,
+            }
+        )
+    if not samples and any(
+        _decimal_text(row.get(key)) for key in ("pe_median", "pb_median", "roe_median")
+    ):
+        samples.append(
+            {
+                "symbol": str(row.get("ind_code") or ""),
+                "name": ind_name or row.get("ind_name"),
+                "pe": _decimal_text(row.get("pe_median")),
+                "pb": _decimal_text(row.get("pb_median")),
+                "roe": _decimal_text(row.get("roe_median")),
+            }
+        )
+    return samples
+
+
+def _consensus_metrics(rows: list[dict], price: Decimal | None) -> list[dict]:
+    """最新一个 calc_date 上，用价格除以 eps_avg。不汇总 report_rc。"""
+    dated = [row for row in rows if str(row.get("calc_date") or "")]
+    if not dated or price is None or price <= 0:
+        return []
+    latest = max(str(row.get("calc_date") or "") for row in dated)
+    out = []
+    seen = set()
+    for row in dated:
+        if str(row.get("calc_date") or "") != latest:
+            continue
+        year = str(row.get("year") or "").strip()
+        eps = _as_decimal(row.get("eps_avg"))
+        if not year or year in seen or eps is None or eps <= 0:
+            continue
+        seen.add(year)
+        coverage = row.get("n_institutions")
+        try:
+            coverage_n = int(str(coverage))
+        except (TypeError, ValueError):
+            coverage_n = None
+        out.append(
+            metric(
+                "forward_pe",
+                _decimal_text(price / eps),
+                "x",
+                period=f"{year}E",
+                source="open_financedb:eps_consensus",
+                coverage=coverage_n,
+            )
+        )
+        out[-1]["key"] = f"pe_{year}"
+    return out
+
+
+def _ggt_net(rows: list[dict]) -> tuple[Decimal | None, str | None]:
+    """同一天两市各一行时，净额相同只计一次，不同则相加。金额单位元。"""
+    if not rows:
+        return None, None
+    latest = max(str(row.get("trade_date") or "") for row in rows)
+    day = [row for row in rows if str(row.get("trade_date") or "") == latest]
+    present: list[Decimal] = []
+    for row in day:
+        amount = _as_decimal(row.get("net_amount"))
+        if amount is not None:
+            present.append(amount)
+    if not present:
+        return None, latest or None
+    distinct: list[Decimal] = []
+    for amount in present:
+        if all(amount != other for other in distinct):
+            distinct.append(amount)
+    total = distinct[0] if len(distinct) == 1 else sum(distinct, Decimal(0))
+    return total, latest or None
+
+
 async def stock_detail(asset):
     """档案里已有开放表的块改读那些表。网页报价和 instruments 不再请求。"""
     is_cn = asset.market in {"SH", "SZ", "BJ", "CN"}
@@ -1411,8 +1594,6 @@ async def stock_detail(asset):
             "cashflow": ("/api/v1/findata/fina/cashflow", window),
             "mainbz": ("/api/v1/findata/fina/mainbz", {**window, "type": "P"}),
             "anns": ("/api/v1/findata/stock/anns", {**window, "limit": 12}),
-            # 待金融库上线：eps_consensus、industry_peer_valuation。这两块仍读 fin-data。
-            "onepage": ("/api/v1/composite/onepage", {"code": asset.normalized_code}),
         }
     elif asset.market == "HK":
         plans = {
@@ -1422,11 +1603,6 @@ async def stock_detail(asset):
             "income": ("/api/v1/findata/hk/fina/income", window),
             "balancesheet": ("/api/v1/findata/hk/fina/balancesheet", window),
             "cashflow": ("/api/v1/findata/hk/fina/cashflow", window),
-            # 待金融库上线：ggt_top10。港股通前十仍读 fin-data。
-            "dossier": (
-                "/api/v1/composite/hk-stock-dossier",
-                {"code": asset.normalized_code},
-            ),
         }
     else:
         plans = {
@@ -1510,15 +1686,62 @@ async def stock_detail(asset):
         "announcements": loaded.get("anns"),
         "report_period": fina_row.get("end_date"),
     }
-    # 一致预期和同业对比继续读 fin-data。银行卡片不从这里带出来。
-    legacy = obj(loaded.get("onepage")) if is_cn else {}
-    cards = obj(legacy.get("cards"))
-    forward = cards.get("forward_pe") if isinstance(cards, dict) else None
-    if forward:
-        synthetic["cards"] = {"forward_pe": forward}
-    dossier = {}
+    # 一致预期读 eps_consensus，同业读 industry_peer_valuation，港股通前十读 ggt_top10。
+    # 空表或读不到时继续原来的 fin-data。待回补。不在客户端汇总 report_rc。
+    consensus_rows: list[dict] = []
+    consensus_empty = True
+    peer_row = None
+    peers_empty = True
+    peer_level = ""
+    peer_name = ""
+    ggt_rows: list[dict] = []
+    ggt_empty = True
+    if is_cn:
+        consensus_rows, consensus_empty = await _open_table_rows(
+            "eps_consensus", code=ts_code, limit=100
+        )
+        ind_code, peer_name, peer_level = _sw_industry(rows(loaded.get("member")))
+        if ind_code:
+            peer_rows, peers_empty = await _open_table_rows(
+                "industry_peer_valuation", code=ind_code, limit=8
+            )
+            peer_row = next(
+                (
+                    row
+                    for row in peer_rows
+                    if str(row.get("level") or "").upper() == peer_level
+                ),
+                peer_rows[0] if peer_rows else None,
+            )
+        else:
+            _probe, peers_empty = await _open_table_rows(
+                "industry_peer_valuation", limit=1
+            )
     if asset.market == "HK":
-        raw_dossier = obj(loaded.get("dossier"))
+        ggt_rows, ggt_empty = await _open_table_rows("ggt_top10", code=ts_code, limit=40)
+        bare = ts_code[:-3] if ts_code.endswith(".HK") else ""
+        if not ggt_rows and bare and not ggt_empty:
+            extra, still_empty = await _open_table_rows("ggt_top10", code=bare, limit=40)
+            ggt_rows = extra
+            ggt_empty = still_empty
+    legacy: dict = {}
+    if is_cn and (consensus_empty or peers_empty):
+        # 待回补。空表时页面继续用原来的 fin-data，不改成空白。
+        payload, err = await read(
+            "/api/v1/composite/onepage", {"code": asset.normalized_code}
+        )
+        if err:
+            errors.append(err)
+        legacy = obj(payload)
+    dossier = {}
+    if asset.market == "HK" and ggt_empty:
+        # 待回补。ggt_top10 空表时仍读 fin-data 的港股通前十。
+        payload, err = await read(
+            "/api/v1/composite/hk-stock-dossier", {"code": asset.normalized_code}
+        )
+        if err:
+            errors.append(err)
+        raw_dossier = obj(payload)
         ggt = raw_dossier.get("ggt")
         if ggt:
             dossier = {"ggt": ggt}
@@ -1532,9 +1755,35 @@ async def stock_detail(asset):
                     "retryable": True,
                 }
             )
-    comparable = legacy.get("comparable") if isinstance(legacy.get("comparable"), dict) else {}
+    if consensus_empty:
+        cards = obj(legacy.get("cards"))
+        forward = cards.get("forward_pe") if isinstance(cards, dict) else None
+        if forward:
+            synthetic["cards"] = {"forward_pe": forward}
+    comparable = (
+        legacy.get("comparable")
+        if peers_empty and isinstance(legacy.get("comparable"), dict)
+        else {}
+    )
     synthetic["comparable"] = comparable
     metrics, profitability = stock_metrics(synthetic, dossier, {})
+    if consensus_rows and not consensus_empty:
+        price = _as_decimal((latest_daily or {}).get("close"))
+        for item in _consensus_metrics(consensus_rows, price):
+            metrics.append(item)
+    if ggt_rows and not ggt_empty:
+        net, as_of = _ggt_net(ggt_rows)
+        if net is not None:
+            metrics.append(
+                metric(
+                    "southbound_top10_net",
+                    _decimal_text(net),
+                    "currency",
+                    currency="CNY",
+                    as_of=as_of,
+                    source="open_financedb:ggt_top10",
+                )
+            )
     if mv_text is not None:
         _put_metric(
             metrics,
@@ -1626,25 +1875,34 @@ async def stock_detail(asset):
         if str(row.get("end_date") or "") == latest
     ][:10]
     industry_block = comparable.get("industry") if isinstance(comparable.get("industry"), dict) else {}
-    peers = [
-        {
-            "symbol": row.get("ts_code"),
-            "name": row.get("name"),
-            "pe": _decimal_text(first(row, "pe_ttm", "pe")),
-            "pb": _decimal_text(row.get("pb")),
-            "roe": _decimal_text(row.get("roe")),
-        }
-        for row in rows(comparable)[:5]
-    ]
+    if peer_row and not peers_empty:
+        peers = _peer_samples(peer_row, peer_name, peer_level)
+        peers_as_of = str(peer_row.get("trade_date") or "") or None
+        peers_industry = peer_name or peer_row.get("ind_name") or None
+        peers_level = peer_level or str(peer_row.get("level") or "") or None
+    else:
+        peers = [
+            {
+                "symbol": row.get("ts_code"),
+                "name": row.get("name"),
+                "pe": _decimal_text(first(row, "pe_ttm", "pe")),
+                "pb": _decimal_text(row.get("pb")),
+                "roe": _decimal_text(row.get("roe")),
+            }
+            for row in rows(comparable)[:5]
+        ]
+        peers_as_of = comparable.get("date")
+        peers_industry = industry_block.get("name") or None
+        peers_level = industry_block.get("level") or None
     events_source = {"announcements": loaded.get("anns")} if is_cn else {}
     return {
         "instrument": info,
         "metrics": metrics,
         "financials": financial_rows(synthetic, statements, {}, "CNY" if is_cn else info["currency"]),
         "peers": peers,
-        "peers_as_of": comparable.get("date"),
-        "peers_industry": industry_block.get("name") or None,
-        "peers_level": industry_block.get("level") or None,
+        "peers_as_of": peers_as_of,
+        "peers_industry": peers_industry,
+        "peers_level": peers_level,
         "peers_basis": "industry_valuation_extremes" if peers else None,
         "segments": segments,
         "events": events_from(events_source) if is_cn else [],
@@ -1874,7 +2132,7 @@ def _open_metric(key, value, unit, *, as_of=None, source=""):
 
 
 async def gold_detail(asset):
-    """黄金详情改读已上线的表。美元指数等 usd_index_daily，上线前仍读 fin-data。"""
+    """黄金详情改读已上线的表。美元指数读 usd_index_daily，空表或历史太短时仍读 fin-data。"""
     from .quotes import load_precious_quotes
 
     tips_payload, tips_error = await read(
@@ -1916,9 +2174,17 @@ async def gold_detail(asset):
         fields="as_of,change_tons,prev_as_of",
     )
     change = _latest_row(change_payload)
-    # 待金融库上线：usd_index_daily。DXY 继续读现在的 fin-data。
-    dxy_payload, dxy_error = await read("/api/v1/composite/gold-snapshot", {"limit": 1})
-    dxy_row = _latest_row(dxy_payload)
+    # 待回补。空表、不足两个交易日或没有 dxy 时仍读 fin-data。有 dxy 后再停掉。
+    dxy_rows, dxy_short = await _open_table_rows("usd_index_daily", limit=2, min_rows=2)
+    dxy_usable = [row for row in dxy_rows if row.get("dxy") not in (None, "")]
+    dxy_error = None
+    if len(dxy_usable) >= 2 and not dxy_short:
+        dxy_row = max(dxy_usable, key=lambda row: str(row.get("trade_date") or ""))
+        dxy_source = "open_financedb:usd_index_daily"
+    else:
+        dxy_payload, dxy_error = await read("/api/v1/composite/gold-snapshot", {"limit": 1})
+        dxy_row = _latest_row(dxy_payload)
+        dxy_source = "fin-data · gold snapshot"
     ratio = intraday_ratio or _decimal_text(gsr.get("gsr"))
     ratio_as_of = gold.get("time") if intraday_ratio else gsr.get("trade_date")
     ratio_source = (
@@ -1939,7 +2205,7 @@ async def gold_detail(asset):
             dxy_row.get("dxy"),
             "",
             as_of=dxy_row.get("trade_date"),
-            source="fin-data · gold snapshot",
+            source=dxy_source,
         ),
         _open_metric(
             "gold_silver",

@@ -1693,12 +1693,12 @@ class FundDataClient:
     ) -> dict | None:
         end = end_date or _today().strftime("%Y%m%d")
         start = start_date or (_today() - timedelta(days=max(limit, 120) * 2)).strftime("%Y%m%d")
-        from .quotes import global_index_code
+        from .quotes import GLOBAL_INDEX_CODES, global_index_code
 
         named = global_index_code(ts_code)
         page_limit = min(int(limit), 1000)
-        if named in {"HSI", "NDX", "SPX"}:
-            # NDX 读不到就缺着，不换成 IXIC。
+        if named in GLOBAL_INDEX_CODES:
+            # 日线仍读 index_global。NDX 读不到就缺着，不换成 IXIC。
             data = await _soft_get(
                 f"{self.fin_base}/api/v1/findata/index/quote/global",
                 {"ts_code": named, "start_date": start, "end_date": end, "limit": page_limit},
@@ -1745,69 +1745,40 @@ class FundDataClient:
         failed = False
         from .quotes import (
             classify_watchlist_symbols,
-            global_index_code,
-            load_index_global_quote,
+            load_global_index_quotes,
             load_precious_quotes,
-            load_us_daily_quotes,
+            load_us_quotes,
             load_watchlist_open_quotes,
         )
 
-        realtime, us, precious, pending = classify_watchlist_symbols(parts)
-        # 待金融库上线：rt_global_idx。恒指盘中用 02800.HK，日线用 index_global。
-        # NDX、SPX 的日线读 index_global。名单外的指数仍走原来的 fin-data。
-        named_pending = []
-        still_pending = []
-        for symbol in pending:
-            named = global_index_code(symbol)
-            if named in {"HSI", "NDX", "SPX"}:
-                named_pending.append(symbol)
-            else:
-                still_pending.append(symbol)
-        pending = still_pending
+        realtime, us, precious, indexes, pending = classify_watchlist_symbols(parts)
         try:
             opened: dict[str, dict] = {}
             if realtime:
                 _rows, mapped = await asyncio.to_thread(load_watchlist_open_quotes, realtime)
                 opened.update(mapped)
             if us:
-                opened.update(await asyncio.to_thread(load_us_daily_quotes, us))
+                opened.update(await asyncio.to_thread(load_us_quotes, us))
             if precious:
                 _rows, mapped = await asyncio.to_thread(load_precious_quotes, precious)
                 opened.update(mapped)
+            if indexes:
+                # 港美指数盘中读 rt_global_idx。恒指不再用 02800.HK。
+                # 没有有效快照时退 index_global。NDX 没有日线不换成 IXIC。
+                opened.update(await asyncio.to_thread(load_global_index_quotes, indexes))
             for key, row in opened.items():
                 out[key] = row
                 symbol = str(row.get("symbol") or "").strip()
                 if symbol:
                     out[symbol] = row
-            hsi_symbols = [
-                symbol for symbol in named_pending if global_index_code(symbol) == "HSI"
-            ]
-            if hsi_symbols:
-                _rows, mapped = await asyncio.to_thread(
-                    load_watchlist_open_quotes, ["02800.HK"]
-                )
-                proxy = mapped.get("02800.hk")
-                if proxy:
-                    for symbol in hsi_symbols:
-                        row = {
-                            **proxy,
-                            "symbol": symbol,
-                            "quote_source": "open_financedb:rt_hk_k:02800.HK",
-                        }
-                        out[symbol.strip().lower()] = row
-                        out[symbol] = row
-            for symbol in named_pending:
-                if symbol.strip().lower() in out or symbol in out:
-                    continue
-                row = await asyncio.to_thread(load_index_global_quote, symbol)
-                if not row:
-                    continue
-                out[symbol.strip().lower()] = row
-                out[symbol] = row
         except Exception as exc:  # noqa: BLE001
             logger.info("fund estimate open quotes skip: %s", exc)
-        leftovers = [symbol for symbol in parts if symbol.strip().lower() not in out and symbol in pending]
-        # 待金融库上线：rt_global_idx、rt_us_k。对不上已写明过渡读法的代码仍读 fin-data。
+        leftovers = [
+            symbol
+            for symbol in pending
+            if symbol.strip().lower() not in out and symbol not in out
+        ]
+        # 名单外、对不上开放表的代码仍读 fin-data。美股和港美指数不再走这条。
         chunk_size = 12
         for i in range(0, len(leftovers), chunk_size):
             chunk = leftovers[i : i + chunk_size]
@@ -1915,25 +1886,34 @@ class FundDataClient:
     async def autd_gold_change(self) -> float | None:
         """黄金 T+D 涨幅（15:30 收盘口径），锚定最近交易日。
 
-        待金融库上线：rt_precious 的 AUTD。上线前仍读现在的 fin-data。
-        上海金黄金 ETF/联接按此口径。date 校验同 sge（最近交易日，失败退回今天）。
-        数据源 change_percent 常为空，用 current_price/last_close 自行计算。
+        读 rt_precious 的 AUTD，不用 AU9999 顶替。涨跌幅相对昨收，
+        和旧的 fin-data 相对开盘不同。上海金黄金 ETF/联接按此口径。
+        date 校验同 sge（最近交易日，失败退回今天）。
+        change_percent 为空时用 current_price/last_close 按 Decimal 计算。
         15:30 收盘后快照定格为收盘价并缓存；夜盘（21:00-02:30）快照为夜盘实时价，
         与净值锚点（15:30 收盘）不符，优先 gold_close_cache，再回落 _TD_CLOSE_CACHE。
         """
+        from decimal import Decimal, ROUND_HALF_UP
+
+        from .quotes import load_precious_quotes
+
         gold_assets = get_fund_strategy_policy()["underlying_assets"]["gold"]
-        product = str(gold_assets["domestic_deferred"])
         cache_product = str(gold_assets["deferred_cache_product"])
         latest = await self.latest_trade_date()
-        data = await _soft_get(
-            f"{self.fin_base}/api/v1/realtime/precious-metals",
-            {"products": product},
-            timeout=10.0,
+        try:
+            raw, _mapped = await asyncio.to_thread(load_precious_quotes, ["AUTD"])
+        except Exception as exc:  # noqa: BLE001
+            logger.info("rt_precious AUTD skip: %s", exc)
+            raw = []
+        it = next(
+            (
+                row
+                for row in raw
+                if str(row.get("ts_code") or "").upper() == "AUTD"
+                and row.get("stale") is not True
+            ),
+            None,
         )
-        if not isinstance(data, dict):
-            return _gold_cache_fallback(cache_product, latest)
-        items = data.get("items")
-        it = items[0] if isinstance(items, list) and items else None
         if not it:
             return _gold_cache_fallback(cache_product, latest)
         raw_date = str(it.get("date") or "")
@@ -1953,10 +1933,18 @@ class FundDataClient:
             return None
         cp = _num(it.get("change_percent"))
         if cp is None:
-            cur = _num(it.get("current_price"))
-            lc = _num(it.get("last_close"))
-            if cur is not None and lc and lc > 0:
-                cp = round((cur / lc - 1.0) * 100.0, 4)
+            # 表内涨跌幅相对昨收。缺列时用同一口径，按 Decimal 算，不相对开盘。
+            try:
+                cur = Decimal(str(it.get("current_price")).strip())
+                lc = Decimal(str(it.get("last_close")).strip())
+            except Exception:  # noqa: BLE001
+                cur = lc = None
+            if cur is not None and lc not in (None, 0):
+                cp = float(
+                    ((cur / lc - Decimal(1)) * Decimal(100)).quantize(
+                        Decimal("0.0001"), rounding=ROUND_HALF_UP
+                    )
+                )
         if cp is None:
             return _gold_cache_fallback(cache_product, latest)
         now_t = _now_time()

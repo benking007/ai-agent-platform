@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -1568,11 +1568,19 @@ class TestAutdNightAnchor(unittest.TestCase):
         from unittest.mock import AsyncMock, patch
         client = FundDataClient()
         # 固定为工作日（2026-08-31 周一），避免非交易日校验干扰锚定测试
+        rows = []
+        for item in items:
+            row = dict(item)
+            row["ts_code"] = "AUTD"
+            rows.append(row)
+        precious = Mock(return_value=(rows, {}))
         with patch("app.fund_estimate._today", return_value=dt_date(2026, 8, 31)), \
              patch("app.fund_estimate._now_time", return_value=dt_time(*now_hms)), \
              patch.object(client, "latest_trade_date", AsyncMock(return_value=None)), \
-             patch("app.fund_estimate._soft_get", new=AsyncMock(return_value={"items": items})):
+             patch("app.quotes.load_precious_quotes", new=precious):
             got = await client.autd_gold_change()
+        precious.assert_called_with(["AUTD"])
+        self.assertNotIn("AU9999", str(precious.call_args))
         return got
 
     def test_night_snapshot_rejected_without_cache(self):

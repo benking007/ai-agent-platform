@@ -198,19 +198,32 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
             calls.append((path, params))
             return {"items": []}
 
-        with patch.object(api, "_proxy_get", new=fake):
+        from app.open_financedb import OpenFinanceDbError
+
+        with (
+            patch.object(api, "_proxy_get", new=fake),
+            patch(
+                "app.quotes.OpenFinanceDbClient.get_realtime",
+                side_effect=OpenFinanceDbError("missing_api_key"),
+            ),
+            patch(
+                "app.quotes.OpenFinanceDbClient.get_rows",
+                side_effect=OpenFinanceDbError("missing_api_key"),
+            ),
+        ):
             quote = await api.instrument_quote(api.identity("NDX", "us", "", ""))
             quote_paths = [path for path, _ in calls]
             calls.clear()
             history = await api.instrument_history(api.identity("SPX", "us", "", ""), "1y")
             dji = await api.instrument_history(api.identity("DJI", "us", "", ""), "1y")
-        self.assertEqual(quote_paths, ["/api/v1/findata/index/quote/global"])
-        self.assertEqual(quote["quote"]["source"], "open_financedb:global")
+        self.assertEqual(quote_paths, [])
+        self.assertEqual(quote["quote"]["source"], "open_financedb:rt_global_idx")
         self.assertNotIn("/api/v1/findata/us/quote/daily", [path for path, _ in calls])
+        self.assertNotIn("/api/v1/realtime/quotes", [path for path, _ in calls])
         self.assertNotIn("/api/v1/web/history", [path for path, _ in calls])
         self.assertEqual(history["points"], [])
         self.assertEqual(history["source"], "/api/v1/findata/index/quote/global")
-        self.assertEqual(dji["source"], "skipped")
+        self.assertEqual(dji["source"], "/api/v1/findata/index/quote/global")
         self.assertEqual(dji["points"], [])
 
     async def test_hk_history_uses_maintained_local_daily_without_yahoo(self):
@@ -499,25 +512,35 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["quote"]["change_pct"], 4.1667)
         self.assertEqual(result["quote"]["as_of"], "2026-11-02 10:01:00")
         fin.assert_not_awaited()
-        autd = {
-            "items": [
-                {
-                    "product_key": "gds_AUTD",
-                    "current_price": 500,
-                    "last_close": 490,
-                    "date": "2026-11-02",
-                    "update_time": "15:30:00",
-                    "field_flags": {
-                        "last_close": {"trusted": False, "status": "implied_from_pct"}
-                    },
-                }
-            ]
-        }
-        with patch.object(api, "_proxy_get", new=AsyncMock(return_value=autd)) as fin:
+        def fake_autd(self, dataset_id, codes):
+            if dataset_id != "rt_precious" or list(codes) != ["AUTD"]:
+                raise AssertionError((dataset_id, list(codes)))
+            return {
+                "rows": [
+                    {
+                        "ts_code": "AUTD",
+                        "current_price": "500",
+                        "last_close": "490",
+                        "change_percent": "2.0408",
+                        "date": "2026-11-02",
+                        "update_time": "15:30:00",
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_autd),
+            patch.object(api, "_proxy_get", new_callable=AsyncMock) as fin,
+        ):
             result = await api.instrument_quote(api.identity("AUTD", "metal", "", ""))
-        self.assertIsNone(result["quote"]["prev_close"])
-        self.assertIsNone(result["quote"]["change_pct"])
-        fin.assert_awaited()
+        self.assertEqual(result["quote"]["price"], 500)
+        self.assertEqual(result["quote"]["prev_close"], 490)
+        self.assertEqual(result["quote"]["change_pct"], 2.0408)
+        self.assertEqual(result["quote"]["source"], "open_financedb:rt_precious")
+        fin.assert_not_awaited()
         async def fake_read(path, params=None, **kwargs):
             if str(path).endswith("us-trycr"):
                 return {"rows": [{"date": "2026-10-30", "y10": "1.80"}]}, None
@@ -544,6 +567,8 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                     next_cursor=None,
                     fields=[],
                 )
+            if dataset_id == "usd_index_daily":
+                return SimpleNamespace(rows=[], next_cursor=None, fields=[])
             raise AssertionError(dataset_id)
 
         def fake_pair(self, dataset_id, codes):
@@ -605,7 +630,15 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                 raise AssertionError(path)
             return {"rows": []}
 
-        with patch.object(api, "_proxy_get", side_effect=fake):
+        from app.open_financedb import OpenFinanceDbError
+
+        with (
+            patch.object(api, "_proxy_get", side_effect=fake),
+            patch(
+                "app.open_financedb.OpenFinanceDbClient.get_rows",
+                side_effect=OpenFinanceDbError("missing_api_key"),
+            ),
+        ):
             result = await api.stock_detail(api.identity("00700", "hk", "", ""))
         self.assertEqual(result["instrument"]["name"], "Master name")
         self.assertEqual(result["financials"][0]["values"][0]["currency"], "USD")
@@ -951,7 +984,15 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                 raise AssertionError(path)
             raise AssertionError(path)
 
-        with patch.object(api, "_proxy_get", new=fake):
+        from app.open_financedb import OpenFinanceDbError
+
+        with (
+            patch.object(api, "_proxy_get", new=fake),
+            patch(
+                "app.quotes.OpenFinanceDbClient.get_realtime",
+                side_effect=OpenFinanceDbError("missing_api_key"),
+            ),
+        ):
             result = await api.instrument_history(
                 api.identity("AAPL", "us", "", ""), "1y"
             )
@@ -1023,13 +1064,265 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                 }, None
             return {"item": {"name": "贵州茅台"}}, None
 
-        with patch.object(api, "read", side_effect=fake):
+        from app.open_financedb import OpenFinanceDbError
+
+        with (
+            patch.object(api, "read", side_effect=fake),
+            patch(
+                "app.open_financedb.OpenFinanceDbClient.get_rows",
+                side_effect=OpenFinanceDbError("missing_api_key"),
+            ),
+        ):
             result = await api.stock_detail(api.identity("600519", "stock", "SH", ""))
         self.assertEqual(result["peers"][0]["name"], "好想你")
         self.assertEqual(result["peers_industry"], "食品饮料")
         self.assertEqual(result["peers_level"], "L1")
         self.assertEqual(result["peers_basis"], "industry_valuation_extremes")
         self.assertEqual(result["peers_as_of"], "2026-11-01")
+
+    async def test_consensus_and_peers_read_open_tables_without_fin_data(self):
+        from types import SimpleNamespace
+
+        def page(rows):
+            return SimpleNamespace(rows=rows, next_cursor=None, fields=[])
+
+        def fake_rows(self, dataset_id, **kwargs):
+            if (kwargs.get("limit") or 1) > 1000:
+                raise AssertionError(kwargs.get("limit"))
+            code = kwargs.get("code")
+            if dataset_id == "eps_consensus" and not code:
+                return page([{"ts_code": "600519.SH"}])
+            if dataset_id == "eps_consensus":
+                return page(
+                    [
+                        {
+                            "ts_code": code,
+                            "year": "2026",
+                            "calc_date": "20261201",
+                            "eps_avg": "50",
+                            "n_institutions": "8",
+                        }
+                    ]
+                )
+            if dataset_id == "industry_peer_valuation" and not code:
+                return page([{"ind_code": "801125.SI"}])
+            if dataset_id == "industry_peer_valuation":
+                return page(
+                    [
+                        {
+                            "trade_date": "20261208",
+                            "level": "L2",
+                            "ind_code": code,
+                            "ind_name": "白酒",
+                            "pe_min": "10.5",
+                            "pe_max": "40",
+                            "pe_min_code": "000568.SZ",
+                            "pe_max_code": "600519.SH",
+                        }
+                    ]
+                )
+            raise AssertionError(dataset_id)
+
+        async def fake(path, params=None, **kwargs):
+            if "onepage" in str(path) or "report_rc" in str(path) or "dossier" in str(path):
+                raise AssertionError(path)
+            if str(path).endswith("/member/sw"):
+                return {
+                    "rows": [
+                        {
+                            "is_new": "Y",
+                            "l2_code": "801125.SI",
+                            "l2_name": "白酒",
+                            "l1_name": "食品饮料",
+                        }
+                    ]
+                }, None
+            if str(path).endswith("/quote/daily"):
+                return {"rows": [{"trade_date": "20261208", "close": "1500"}]}, None
+            return {"rows": [{"name": "贵州茅台", "trade_date": "20261208"}]}, None
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.open_financedb.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch.object(api, "read", side_effect=fake),
+        ):
+            result = await api.stock_detail(api.identity("600519", "stock", "SH", ""))
+        metrics = {item["key"]: item for item in result["metrics"]}
+        self.assertEqual(metrics["pe_2026"]["value"], 30)
+        self.assertEqual(metrics["pe_2026"]["source"], "open_financedb:eps_consensus")
+        self.assertEqual(metrics["pe_2026"]["coverage"], 8)
+        self.assertEqual(result["peers"][0]["symbol"], "000568.SZ")
+        self.assertEqual(result["peers"][0]["pe"], "10.5")
+        self.assertIsNone(result["peers"][0]["pb"])
+        self.assertEqual(result["peers"][1]["symbol"], "600519.SH")
+        self.assertEqual(result["peers_basis"], "industry_valuation_extremes")
+        self.assertEqual(result["peers_level"], "L2")
+
+    async def test_ggt_top10_sums_distinct_net_and_skips_dossier(self):
+        from types import SimpleNamespace
+
+        def page(rows):
+            return SimpleNamespace(rows=rows, next_cursor=None, fields=[])
+
+        def fake_rows(self, dataset_id, **kwargs):
+            if (kwargs.get("limit") or 1) > 1000:
+                raise AssertionError(kwargs.get("limit"))
+            if dataset_id != "ggt_top10":
+                raise AssertionError(dataset_id)
+            if not kwargs.get("code"):
+                return page([{"trade_date": "20261208"}])
+            return page(
+                [
+                    {
+                        "trade_date": "20261208",
+                        "market_type": "2",
+                        "ts_code": kwargs.get("code"),
+                        "net_amount": "100.5",
+                    },
+                    {
+                        "trade_date": "20261208",
+                        "market_type": "4",
+                        "ts_code": kwargs.get("code"),
+                        "net_amount": "100.5",
+                    },
+                ]
+            )
+
+        async def fake(path, params=None, **kwargs):
+            if "dossier" in str(path):
+                raise AssertionError(path)
+            if str(path).endswith("/basic"):
+                return {"rows": [{"name": "腾讯", "curr_type": "HKD"}]}, None
+            return {"rows": []}, None
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.open_financedb.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch.object(api, "read", side_effect=fake),
+        ):
+            result = await api.stock_detail(api.identity("00700", "hk", "", ""))
+        metrics = {item["key"]: item for item in result["metrics"]}
+        self.assertEqual(metrics["southbound_top10_net"]["value"], 100.5)
+        self.assertEqual(metrics["southbound_top10_net"]["currency"], "CNY")
+        self.assertEqual(
+            metrics["southbound_top10_net"]["source"], "open_financedb:ggt_top10"
+        )
+
+    async def test_dxy_uses_usd_index_daily_when_two_rows_exist(self):
+        from types import SimpleNamespace
+
+        async def fake_read(path, params=None, **kwargs):
+            if str(path).endswith("gold-snapshot"):
+                raise AssertionError(path)
+            if str(path).endswith("us-trycr"):
+                return {"rows": [{"date": "2026-10-30", "y10": "1.80"}]}, None
+            return {"rows": []}, None
+
+        def fake_open_rows(self, dataset_id, **kwargs):
+            if (kwargs.get("limit") or 1) > 1000:
+                raise AssertionError(kwargs.get("limit"))
+            if dataset_id == "usd_index_daily":
+                if (kwargs.get("limit") or 0) < 2:
+                    raise AssertionError(kwargs.get("limit"))
+                return SimpleNamespace(
+                    rows=[
+                        {"trade_date": "20261029", "dxy": "103.1"},
+                        {"trade_date": "20261030", "dxy": "104.8"},
+                    ],
+                    next_cursor=None,
+                    fields=[],
+                )
+            if dataset_id == "metal_indicator_daily":
+                return SimpleNamespace(rows=[], next_cursor=None, fields=[])
+            if dataset_id == "bullion_holding_change":
+                return SimpleNamespace(rows=[], next_cursor=None, fields=[])
+            raise AssertionError(dataset_id)
+
+        def fake_pair(self, dataset_id, codes):
+            return {"rows": [], "missing_codes": list(codes)}
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch.object(api, "read", new=fake_read),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_open_rows),
+            patch("app.open_financedb.OpenFinanceDbClient.get_rows", new=fake_open_rows),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_pair),
+        ):
+            result = await api.gold_detail(api.identity("XAUUSD", "metal", "", ""))
+        metrics = {item["key"]: item for item in result["metrics"]}
+        self.assertEqual(metrics["dxy"]["value"], 104.8)
+        self.assertEqual(metrics["dxy"]["source"], "open_financedb:usd_index_daily")
+
+    async def test_us_history_appends_rt_us_k_candle_without_fin_data_quotes(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        yesterday = date.today() - timedelta(days=1)
+        prior = yesterday - timedelta(days=1)
+        older = prior - timedelta(days=1)
+        stamp = datetime.now(ZoneInfo("America/New_York")).isoformat()
+
+        async def fake(path, params=None, **kwargs):
+            if path == "/api/v1/findata/us/quote/daily":
+                return {
+                    "items": [
+                        {
+                            "trade_date": older.strftime("%Y%m%d"),
+                            "open": "8",
+                            "high": "10",
+                            "low": "7",
+                            "close": "8",
+                        },
+                        {
+                            "trade_date": prior.strftime("%Y%m%d"),
+                            "open": "8",
+                            "high": "10",
+                            "low": "7",
+                            "close": "9",
+                        },
+                    ]
+                }
+            if path.endswith("adj-factor"):
+                return {
+                    "rows": [
+                        {"trade_date": older.strftime("%Y%m%d"), "cum_adjfactor": "1"},
+                        {"trade_date": prior.strftime("%Y%m%d"), "cum_adjfactor": "1"},
+                    ]
+                }
+            if path == "/api/v1/realtime/quotes":
+                raise AssertionError(path)
+            raise AssertionError(path)
+
+        def fake_rt(self, dataset_id, codes):
+            if dataset_id != "rt_us_k":
+                raise AssertionError(dataset_id)
+            return {
+                "rows": [
+                    {
+                        "ts_code": "AAPL",
+                        "close": "12",
+                        "pre_close": "11",
+                        "open": "11.5",
+                        "high": "12.4",
+                        "low": "11.2",
+                        "source_time": stamp,
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch.object(api, "_proxy_get", new=fake),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+        ):
+            result = await api.instrument_history(
+                api.identity("AAPL", "us", "", ""), "1y"
+            )
+        self.assertTrue(result["live"])
+        self.assertEqual(result["points"][-1]["close"], 12)
+        self.assertEqual(result["points"][-1]["open"], 11.5)
 
     async def test_precious_quote_reads_rt_precious_without_fin_data(self):
         calls = []

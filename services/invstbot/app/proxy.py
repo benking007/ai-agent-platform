@@ -551,7 +551,7 @@ async def quote_batch(
         description="逗号分隔的标的，如 sh600519,hk00700,usAAPL",
     ),
 ):
-    """实时报价。股票走三张实时表，美股读 us_daily，贵金属读 rt_precious。自选不读外汇。"""
+    """实时报价。股票走实时表，美股读 rt_us_k（没有快照留 us_daily），港美指数读 rt_global_idx，贵金属读 rt_precious。自选不读外汇。"""
     cleaned = symbols.strip()
     if not cleaned:
         raise HTTPException(status_code=400, detail="symbols 不能为空")
@@ -561,12 +561,13 @@ async def quote_batch(
     from .open_financedb import OpenFinanceDbError
     from .quotes import (
         classify_watchlist_symbols,
+        load_global_index_quotes,
         load_precious_quotes,
-        load_us_daily_quotes,
+        load_us_quotes,
         load_watchlist_open_quotes,
     )
 
-    realtime, us, precious, pending = classify_watchlist_symbols(parts)
+    realtime, us, precious, indexes, pending = classify_watchlist_symbols(parts)
     rows: list = []
     items: list = []
     try:
@@ -584,11 +585,14 @@ async def quote_batch(
             detail={"message": str(exc), "error_code": exc.error_code},
         ) from exc
     if us:
-        us_quotes = await asyncio.to_thread(load_us_daily_quotes, us)
+        us_quotes = await asyncio.to_thread(load_us_quotes, us)
         items.extend(us_quotes.values())
+    if indexes:
+        index_quotes = await asyncio.to_thread(load_global_index_quotes, indexes)
+        items.extend(index_quotes.values())
     pending_payload = None
     if pending:
-        # 待金融库纳入：外汇已跳过。其余对不上开放实时表的标的暂时仍读 fin-data。
+        # 外汇已跳过。美股和港美指数不再打 fin-data 实时报价。其余对不上的标的暂时仍读 fin-data。
         pending_payload = await _fin_data_get(
             "/api/v1/realtime/quotes",
             {"symbols": ",".join(pending)},

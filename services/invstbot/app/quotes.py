@@ -2,10 +2,12 @@
 """自选行情：读/写 quote_cache。
 
 A 股实时仍读 ``rt_k``。港股实时读 ``rt_hk_k``，场内 ETF 实时读 ``rt_etf_k``。
-美股没有实时表，现价和 52 周都读 ``us_daily``。港股 52 周读 ``hk_daily``，
-场内 ETF 52 周读 ``fund_daily``。贵金属 ``XAUUSD``、``XAGUSD``、``GC``、``AU9999``
-读 ``rt_precious``。自选不读外汇，六个字母的代码也不再拿去拉行情。
-小数沿用上游字符串，不在这里转成 float。
+美股现价读 ``rt_us_k``，没有快照时留 ``us_daily``。52 周仍读日线。
+港股 52 周读 ``hk_daily``，场内 ETF 52 周读 ``fund_daily``。
+贵金属 ``XAUUSD``、``XAGUSD``、``GC``、``AU9999``、``AUTD`` 读 ``rt_precious``。
+港美指数盘中读 ``rt_global_idx``，日线仍读 ``index_global``。
+自选不读外汇，六个字母的代码也不再拿去拉行情。
+小数沿用上游字符串，计算用 Decimal，不在这里转成 float。
 """
 from __future__ import annotations
 
@@ -190,13 +192,24 @@ _DAILY_FALLBACK = {
     "rt_k": ("daily", "pct_chg"),
     "rt_etf_k": ("fund_daily", "pct_chg"),
     "rt_hk_k": ("hk_daily", "pct_chg"),
-    # 交易所指数和申万指数还没按用户授权发布时，实时接口是 404。退日线，不退 fin-data。
+    # rt_idx_k、rt_sw_k 已在金融库全局开关里，不另做用户授权。
+    # 404 或没有快照时仍退日线，不退 fin-data。开关打开后 404 应消失，退路留着。
     "rt_idx_k": ("index_daily", "pct_chg"),
     "rt_sw_k": ("sw_daily", "pct_change"),
 }
 _BSE_MAP: dict[str, str] | None = None
-_INDEX_GLOBAL_CODES = frozenset({"NDX", "SPX", "HSI"})
-_PRECIOUS_CODES = frozenset({"XAUUSD", "XAGUSD", "GC", "AU9999"})
+# rt_global_idx 固定名单。别名折到规范代码后再请求；返回行的 ts_code 是请求代码。
+GLOBAL_INDEX_CODES = frozenset({"HSI", "HSTECH", "HSCEI", "NDX", "SPX", "DJI", "IXIC"})
+_GLOBAL_INDEX_ALIAS = {
+    "DJIA": "DJI",
+    "INDU": "DJI",
+    "COMP": "IXIC",
+    "GSPC": "SPX",
+    "INX": "SPX",
+}
+_HK_GLOBAL_INDEXES = frozenset({"HSI", "HSTECH", "HSCEI"})
+_HK_INDEX_FRESH_SECONDS = 20 * 60
+_PRECIOUS_CODES = frozenset({"XAUUSD", "XAGUSD", "GC", "AU9999", "AUTD"})
 # us_daily 没有这些指数。金融库指定指数表之前，不向 us_daily 要它们。
 _US_INDEX_TICKERS = frozenset({
     "NDX",
@@ -315,17 +328,35 @@ def _bse_n_code(client: OpenFinanceDbClient, old_code: str) -> str | None:
     return _BSE_MAP.get(key) or _BSE_MAP.get(key.split(".", 1)[0])
 
 
-def global_index_code(symbol: str) -> str | None:
-    """基金估算里已经写明过渡读法的指数。只认 NDX、SPX、HSI。"""
+def _index_body(symbol: str) -> str:
     raw = (symbol or "").strip()
     body = raw
     low = raw.lower()
     if low.startswith(("us", "hk")) and len(raw) > 2 and raw[2].isalpha():
         body = raw[2:]
     code = body.upper().split(".", 1)[0]
-    if code in _INDEX_GLOBAL_CODES:
+    if code.startswith("^"):
+        code = code[1:]
+    return code
+
+
+def global_index_code(symbol: str) -> str | None:
+    """港美指数的规范代码。DJIA、INDU→DJI，COMP→IXIC，GSPC、INX→SPX。
+
+    NDX 保持 NDX，不换成 IXIC。名单外的代码返回 None。
+    """
+    code = _GLOBAL_INDEX_ALIAS.get(_index_body(symbol), _index_body(symbol))
+    if code in GLOBAL_INDEX_CODES:
         return code
     return None
+
+
+def _collected_within(row: dict, seconds: int) -> bool:
+    """是否还在刷新看 collected_at。没有这个时间就不当有效盘中。"""
+    collected = parse_ts(str(row.get("collected_at") or ""))
+    if collected is None:
+        return False
+    return (datetime.now(timezone.utc) - collected).total_seconds() <= seconds
 
 
 def load_index_global_quote(symbol: str) -> dict | None:
@@ -341,11 +372,15 @@ def load_index_global_quote(symbol: str) -> dict | None:
 
 def classify_watchlist_symbols(
     symbols: list[str],
-) -> tuple[list[str], list[str], list[str], list[str]]:
-    """开放实时、美股日线、贵金属实时、其余仍读 fin-data 的代码。外汇不在其中。"""
+) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+    """开放实时、美股、贵金属、港美指数、其余仍读 fin-data 的代码。
+
+    外汇不在其中。RUT、VIX 等没有行情的指数也不送去 fin-data。
+    """
     realtime: list[str] = []
     us: list[str] = []
     precious: list[str] = []
+    indexes: list[str] = []
     pending: list[str] = []
     for symbol in symbols:
         text = (symbol or "").strip()
@@ -358,20 +393,22 @@ def classify_watchlist_symbols(
             continue
         if no_realtime_symbol(text):
             continue
+        if global_index_code(text):
+            indexes.append(text)
+            continue
+        if is_us_index_symbol(text):
+            continue
         if bse_old_ts_code(text):
             realtime.append(text)
             continue
         if _is_us_quote_symbol(text):
-            if is_us_index_symbol(text):
-                pending.append(text)
-                continue
             us.append(text)
             continue
         if _realtime_target(text):
             realtime.append(text)
             continue
         pending.append(text)
-    return realtime, us, precious, pending
+    return realtime, us, precious, indexes, pending
 
 
 def _latest_daily(client: OpenFinanceDbClient, dataset_id: str, code: str) -> dict | None:
@@ -403,6 +440,7 @@ def _quote_from_realtime(symbol: str, row: dict, dataset_id: str) -> dict:
         "prev_close": prev,
         "change": None,
         "change_percent": _change_text(close, prev),
+        "open": row.get("open"),
         "high": row.get("high"),
         "low": row.get("low"),
         "name": row.get("name"),
@@ -427,6 +465,14 @@ def _quote_from_daily(symbol: str, row: dict, pct_field: str, source: str) -> di
         "time": row.get("trade_date"),
         "quote_source": source,
     }
+
+
+def _realtime_or_empty(client: OpenFinanceDbClient, dataset_id: str, codes: list[str]) -> dict:
+    """读不到快照就当缺失。美股和港美指数随后留日线，不回 fin-data 实时报价。"""
+    try:
+        return _realtime_body(client, dataset_id, codes)
+    except OpenFinanceDbError:
+        return {"rows": [], "missing": [code.upper() for code in codes]}
 
 
 def _realtime_body(client: OpenFinanceDbClient, dataset_id: str, codes: list[str]) -> dict:
@@ -503,7 +549,12 @@ def load_watchlist_open_quotes(symbols: list[str]) -> tuple[list[dict], dict[str
 
 
 def load_precious_quotes(symbols: list[str]) -> tuple[list[dict], dict[str, dict]]:
-    """贵金属读 ``rt_precious``。``stale`` 或缺失时当没有这行，不回退 fin-data。"""
+    """贵金属读 ``rt_precious``。``stale`` 或缺失时当没有这行，不回退 fin-data。
+
+    AUTD 用代码 AUTD，不用 AU9999 顶替。涨跌幅用表内相对昨收的 change_percent。
+    XAUUSD、XAGUSD、GC 的 open、high、low 以当前快照为准。jin.js 修正后，
+    旧缓存里的开高低作废。这里不另存这三项；进程内行情缓存随重启清空。
+    """
     client = OpenFinanceDbClient()
     pairs = [
         (symbol, code)
@@ -557,8 +608,102 @@ def load_precious_quotes(symbols: list[str]) -> tuple[list[dict], dict[str, dict
     return raw_rows, quotes
 
 
+def load_us_k_quotes(symbols: list[str]) -> dict[str, dict]:
+    """美股现价读 ``rt_us_k``。没有快照的代码不出现在结果里。不回 fin-data 实时报价。"""
+    client = OpenFinanceDbClient()
+    pairs = [
+        (symbol, _us_daily_code(symbol))
+        for symbol in symbols
+        if not is_us_index_symbol(symbol) and _us_daily_code(symbol)
+    ]
+    if not pairs:
+        return {}
+    codes = list(dict.fromkeys(code for _, code in pairs))
+    by_code: dict[str, dict] = {}
+    missing: set[str] = set()
+    for offset in range(0, len(codes), 20):
+        body = _realtime_or_empty(client, "rt_us_k", codes[offset : offset + 20])
+        missing.update(body["missing"])
+        for row in body["rows"]:
+            if not isinstance(row, dict):
+                continue
+            ts_code = str(row.get("ts_code") or "").upper()
+            if ts_code:
+                by_code[ts_code] = row
+    out: dict[str, dict] = {}
+    for symbol, code in pairs:
+        row = by_code.get(code.upper())
+        if code.upper() in missing or not isinstance(row, dict) or not _given(row.get("close")):
+            continue
+        out[symbol.strip().lower()] = _quote_from_realtime(symbol, row, "rt_us_k")
+    return out
+
+
+def load_us_quotes(symbols: list[str]) -> dict[str, dict]:
+    """有 ``rt_us_k`` 快照用快照。没有快照时现价留 ``us_daily``，不回 fin-data。"""
+    live = load_us_k_quotes(symbols)
+    rest = [
+        symbol
+        for symbol in symbols
+        if symbol.strip().lower() not in live and not is_us_index_symbol(symbol)
+    ]
+    if rest:
+        live.update(load_us_daily_quotes(rest))
+    return live
+
+
+def load_global_index_quotes(symbols: list[str]) -> dict[str, dict]:
+    """港美指数盘中读 ``rt_global_idx``。
+
+    港股指数大约晚 15 分钟，只认 ``collected_at`` 在 20 分钟内的快照，不只看 ``stale``。
+    没有有效快照时退 ``index_global`` 日线。NDX 没有日线就缺着，不换成 IXIC。
+    恒指不再用 02800.HK。
+    """
+    pairs = [
+        (symbol, code)
+        for symbol in symbols
+        if (code := global_index_code(symbol))
+    ]
+    if not pairs:
+        return {}
+    client = OpenFinanceDbClient()
+    codes = list(dict.fromkeys(code for _, code in pairs))
+    by_code: dict[str, dict] = {}
+    missing: set[str] = set()
+    for offset in range(0, len(codes), 20):
+        body = _realtime_or_empty(client, "rt_global_idx", codes[offset : offset + 20])
+        missing.update(body["missing"])
+        for row in body["rows"]:
+            if not isinstance(row, dict):
+                continue
+            ts_code = str(row.get("ts_code") or "").upper()
+            if ts_code:
+                by_code[ts_code] = row
+    out: dict[str, dict] = {}
+    for symbol, code in pairs:
+        row = by_code.get(code)
+        fresh = (
+            isinstance(row, dict)
+            and code not in missing
+            and _given(row.get("close"))
+        )
+        if fresh and code in _HK_GLOBAL_INDEXES and not _collected_within(
+            row, _HK_INDEX_FRESH_SECONDS
+        ):
+            fresh = False
+        if fresh and isinstance(row, dict):
+            out[symbol.strip().lower()] = _quote_from_realtime(
+                symbol, row, "rt_global_idx"
+            )
+            continue
+        daily = load_index_global_quote(symbol)
+        if daily:
+            out[symbol.strip().lower()] = daily
+    return out
+
+
 def load_us_daily_quotes(symbols: list[str]) -> dict[str, dict]:
-    """美股没有实时表。现价、涨跌幅和当日高低都取 ``us_daily`` 最新一行。"""
+    """``rt_us_k`` 没有快照时，现价留 ``us_daily`` 最新一行。指数不读这张表。"""
     client = OpenFinanceDbClient()
     out: dict[str, dict] = {}
     for symbol in symbols:
@@ -751,19 +896,21 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
                 partial = bool(opened.get("partial") or opened.get("failed_batches"))
                 qmap.update(opened.get("items_by_symbol") or {})
             if other:
-                realtime, us, precious, pending = classify_watchlist_symbols(other)
+                realtime, us, precious, indexes, pending = classify_watchlist_symbols(other)
                 if realtime:
                     _rows, mapped = await asyncio.to_thread(
                         load_watchlist_open_quotes, realtime
                     )
                     qmap.update(mapped)
                 if us:
-                    qmap.update(await asyncio.to_thread(load_us_daily_quotes, us))
+                    qmap.update(await asyncio.to_thread(load_us_quotes, us))
                 if precious:
                     _rows, mapped = await asyncio.to_thread(load_precious_quotes, precious)
                     qmap.update(mapped)
+                if indexes:
+                    qmap.update(await asyncio.to_thread(load_global_index_quotes, indexes))
                 if pending:
-                    # 待金融库上线：rt_global_idx、rt_us_k。对不上已开放实时表的标的仍读 fin-data。
+                    # 对不上开放表的标的仍读 fin-data。美股和港美指数不再走这里。
                     payload = await _proxy_get(
                         "/api/v1/realtime/quotes", {"symbols": ",".join(pending)}
                     )
