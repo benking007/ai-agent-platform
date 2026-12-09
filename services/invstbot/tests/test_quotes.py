@@ -682,6 +682,141 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("usSPX", sent)
         self.assertNotIn("usAAPL", sent)
 
+    async def test_etf_prefixes_bse_mapping_and_sw_fallback(self):
+        from types import SimpleNamespace
+
+        from app.open_financedb import OpenFinanceDbError
+        from app.quotes import _BSE_MAP, classify_watchlist_symbols, load_watchlist_open_quotes
+        import app.quotes as quotes
+
+        realtime, _us, _precious, pending = classify_watchlist_symbols(
+            ["sh501018", "sh508000", "sz180101", "sh880001", "sh900901", "sz131810", "bj830001", "801010.SI"]
+        )
+        self.assertIn("sh501018", realtime)
+        self.assertIn("bj830001", realtime)
+        self.assertIn("801010.SI", realtime)
+        self.assertNotIn("sh900901", realtime)
+        self.assertNotIn("sz131810", realtime)
+        self.assertIn("sh880001", pending)
+        quotes._BSE_MAP = None
+        calls = []
+
+        def fake_rows(self, dataset_id, **kwargs):
+            calls.append(("rows", dataset_id, kwargs.get("code"), kwargs.get("limit")))
+            page = lambda rows: SimpleNamespace(rows=rows, next_cursor=None, fields=[])
+            if dataset_id == "bse_mapping":
+                return page([{"o_code": "830001.BJ", "n_code": "920001.BJ"}])
+            if dataset_id == "sw_daily":
+                return page([{"ts_code": "801010.SI", "trade_date": "20261209", "pct_change": "1.25", "close": "1000"}])
+            if dataset_id == "fund_daily":
+                return page([{"ts_code": kwargs.get("code"), "trade_date": "20261209", "pct_chg": "0.5", "close": "1.2"}])
+            raise AssertionError(dataset_id)
+
+        def fake_rt(self, dataset_id, codes):
+            calls.append(("rt", dataset_id, list(codes)))
+            if dataset_id == "rt_sw_k":
+                raise OpenFinanceDbError("missing", status=404, error_code="not_found")
+            if dataset_id == "rt_etf_k":
+                missing = [code for code in codes if code == "508000.SH"]
+                rows = [
+                    {
+                        "ts_code": code,
+                        "close": "3.30",
+                        "pre_close": "3.00",
+                        "stale": False,
+                    }
+                    for code in codes
+                    if code not in missing
+                ]
+                return {"rows": rows, "missing_codes": missing}
+            return {
+                "rows": [
+                    {"ts_code": code, "close": "3.30", "pre_close": "3.00", "stale": False}
+                    for code in codes
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+        ):
+            _raw, mapped = load_watchlist_open_quotes(
+                ["sh501018", "sh508000", "bj830001", "801010.SI", "sh900901"]
+            )
+        quotes._BSE_MAP = None
+        self.assertIn(("rt", "rt_k", ["920001.BJ"]), calls)
+        self.assertNotIn(("rt", "rt_k", ["830001.BJ"]), calls)
+        self.assertEqual(mapped["bj830001"]["quote_source"], "open_financedb:rt_k")
+        self.assertEqual(mapped["801010.si"]["quote_source"], "open_financedb:sw_daily")
+        self.assertEqual(mapped["801010.si"]["change_percent"], "1.25")
+        self.assertEqual(mapped["sh508000"]["quote_source"], "open_financedb:fund_daily")
+        self.assertNotIn("sh900901", mapped)
+        self.assertTrue(all(call[3] is None or call[3] <= 1000 for call in calls if call[0] == "rows"))
+        self.assertIsNone(_BSE_MAP)
+
+    async def test_fund_estimate_hsi_ndx_spx_skip_fin_data(self):
+        from types import SimpleNamespace
+
+        from app.fund_estimate import FundDataClient, _REALTIME_QUOTES_CACHE
+
+        _REALTIME_QUOTES_CACHE.clear()
+        calls = []
+
+        def fake_rt(self, dataset_id, codes):
+            calls.append(("rt", dataset_id, list(codes)))
+            if dataset_id == "rt_hk_k" and list(codes) == ["02800.HK"]:
+                return {
+                    "rows": [
+                        {
+                            "ts_code": "02800.HK",
+                            "close": "20",
+                            "pre_close": "19",
+                            "stale": False,
+                        }
+                    ],
+                    "missing_codes": [],
+                }
+            raise AssertionError((dataset_id, list(codes)))
+
+        def fake_rows(self, dataset_id, **kwargs):
+            calls.append(("rows", dataset_id, kwargs.get("code")))
+            if dataset_id == "index_global" and kwargs.get("code") in {"NDX", "SPX"}:
+                if kwargs.get("code") == "SPX":
+                    return SimpleNamespace(rows=[], next_cursor=None, fields=[])
+                return SimpleNamespace(
+                    rows=[{"trade_date": "20261209", "close": "20000", "pct_chg": "0.8"}],
+                    next_cursor=None,
+                    fields=[],
+                )
+            raise AssertionError((dataset_id, kwargs.get("code")))
+
+        async def soft(url, params=None, **kwargs):
+            calls.append(("fin", url, params))
+            return {"items": [{"symbol": "usDJI", "change_percent": 1}]}
+
+        client = FundDataClient.__new__(FundDataClient)
+        client.fin_base = "http://fin.invalid"
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch("app.fund_estimate._soft_get", new=soft),
+        ):
+            out = await client.realtime_quotes(["hkHSI", "usNDX", "usSPX", "usDJI"])
+        self.assertEqual(out["hkHSI"]["quote_source"], "open_financedb:rt_hk_k:02800.HK")
+        self.assertEqual(out["usNDX"]["change_percent"], "0.8")
+        self.assertNotIn("usSPX", out)
+        self.assertNotIn("IXIC", str(calls))
+        fin_symbols = [
+            (params or {}).get("symbols")
+            for kind, _url, params in calls
+            if kind == "fin"
+        ]
+        self.assertEqual(fin_symbols, ["usDJI"])
+        _REALTIME_QUOTES_CACHE.clear()
+
     async def test_precious_reads_rt_precious_and_keeps_table_change_percent(self):
         calls = []
 

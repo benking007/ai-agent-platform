@@ -1693,9 +1693,21 @@ class FundDataClient:
     ) -> dict | None:
         end = end_date or _today().strftime("%Y%m%d")
         start = start_date or (_today() - timedelta(days=max(limit, 120) * 2)).strftime("%Y%m%d")
+        from .quotes import global_index_code
+
+        named = global_index_code(ts_code)
+        page_limit = min(int(limit), 1000)
+        if named in {"HSI", "NDX", "SPX"}:
+            # NDX 读不到就缺着，不换成 IXIC。
+            data = await _soft_get(
+                f"{self.fin_base}/api/v1/findata/index/quote/global",
+                {"ts_code": named, "start_date": start, "end_date": end, "limit": page_limit},
+                timeout=12.0,
+            )
+            return data if isinstance(data, dict) else None
         data = await _soft_get(
             f"{self.fin_base}/api/v1/findata/index/quote/daily",
-            {"ts_code": ts_code, "start_date": start, "end_date": end, "limit": limit},
+            {"ts_code": ts_code, "start_date": start, "end_date": end, "limit": page_limit},
             timeout=12.0,
         )
         return data if isinstance(data, dict) else None
@@ -1733,12 +1745,25 @@ class FundDataClient:
         failed = False
         from .quotes import (
             classify_watchlist_symbols,
+            global_index_code,
+            load_index_global_quote,
             load_precious_quotes,
             load_us_daily_quotes,
             load_watchlist_open_quotes,
         )
 
         realtime, us, precious, pending = classify_watchlist_symbols(parts)
+        # 待金融库上线：rt_global_idx。恒指盘中用 02800.HK，日线用 index_global。
+        # NDX、SPX 的日线读 index_global。名单外的指数仍走原来的 fin-data。
+        named_pending = []
+        still_pending = []
+        for symbol in pending:
+            named = global_index_code(symbol)
+            if named in {"HSI", "NDX", "SPX"}:
+                named_pending.append(symbol)
+            else:
+                still_pending.append(symbol)
+        pending = still_pending
         try:
             opened: dict[str, dict] = {}
             if realtime:
@@ -1754,10 +1779,35 @@ class FundDataClient:
                 symbol = str(row.get("symbol") or "").strip()
                 if symbol:
                     out[symbol] = row
+            hsi_symbols = [
+                symbol for symbol in named_pending if global_index_code(symbol) == "HSI"
+            ]
+            if hsi_symbols:
+                _rows, mapped = await asyncio.to_thread(
+                    load_watchlist_open_quotes, ["02800.HK"]
+                )
+                proxy = mapped.get("02800.hk")
+                if proxy:
+                    for symbol in hsi_symbols:
+                        row = {
+                            **proxy,
+                            "symbol": symbol,
+                            "quote_source": "open_financedb:rt_hk_k:02800.HK",
+                        }
+                        out[symbol.strip().lower()] = row
+                        out[symbol] = row
+            for symbol in named_pending:
+                if symbol.strip().lower() in out or symbol in out:
+                    continue
+                row = await asyncio.to_thread(load_index_global_quote, symbol)
+                if not row:
+                    continue
+                out[symbol.strip().lower()] = row
+                out[symbol] = row
         except Exception as exc:  # noqa: BLE001
             logger.info("fund estimate open quotes skip: %s", exc)
         leftovers = [symbol for symbol in parts if symbol.strip().lower() not in out and symbol in pending]
-        # 待金融库纳入：对不上开放实时表的代码暂时仍读 fin-data。外汇已在分类里跳过。
+        # 待金融库上线：rt_global_idx、rt_us_k。对不上已写明过渡读法的代码仍读 fin-data。
         chunk_size = 12
         for i in range(0, len(leftovers), chunk_size):
             chunk = leftovers[i : i + chunk_size]
@@ -1865,7 +1915,7 @@ class FundDataClient:
     async def autd_gold_change(self) -> float | None:
         """黄金 T+D 涨幅（15:30 收盘口径），锚定最近交易日。
 
-        待金融库纳入：Au(T+D) 不在 rt_precious 里，暂时仍读 fin-data。
+        待金融库上线：rt_precious 的 AUTD。上线前仍读现在的 fin-data。
         上海金黄金 ETF/联接按此口径。date 校验同 sge（最近交易日，失败退回今天）。
         数据源 change_percent 常为空，用 current_price/last_close 自行计算。
         15:30 收盘后快照定格为收盘价并缓存；夜盘（21:00-02:30）快照为夜盘实时价，

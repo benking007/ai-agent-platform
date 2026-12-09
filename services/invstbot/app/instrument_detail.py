@@ -11,8 +11,9 @@ import json
 import math
 import re
 from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -400,15 +401,37 @@ def _us_history_is_index(asset) -> bool:
 
 def _equity_quote_request(symbol: str) -> tuple[str, dict]:
     """能对上开放库的现价走对应旧路径，由代理改读开放库。外汇不读。"""
-    from .open_cutover import _realtime_target
-    from .quotes import _is_fx_quote_symbol, _is_us_quote_symbol, is_us_index_symbol
+    from .open_cutover import _realtime_target, bse_old_ts_code, no_realtime_symbol
+    from .open_financedb import OpenFinanceDbClient
+    from .quotes import (
+        _bse_n_code,
+        _is_fx_quote_symbol,
+        _is_us_quote_symbol,
+        global_index_code,
+        is_us_index_symbol,
+    )
 
     text = (symbol or "").strip()
     if text and _is_fx_quote_symbol(text):
         return "", {}
-    if _is_us_quote_symbol(text) and not is_us_index_symbol(text):
+    # B 股和国债逆回购不打实时。五档盘口和港股买一卖一留空，不为它们读 fin-data。
+    if text and no_realtime_symbol(text):
+        return "", {}
+    old = bse_old_ts_code(text) if text else None
+    if old:
+        mapped = _bse_n_code(OpenFinanceDbClient(), old)
+        if not mapped:
+            return "", {}
+        return "/api/v1/aspd/quote/realtime", {"symbols": mapped}
+    named = global_index_code(text) if text else None
+    if named in {"NDX", "SPX"}:
+        return "/api/v1/findata/index/quote/global", {"ts_code": named, "limit": 1}
+    if text and _is_us_quote_symbol(text) and is_us_index_symbol(text):
+        # 待金融库上线：rt_global_idx。NDX、SPX 已改 index_global。
+        return "/api/v1/realtime/quotes", {"symbols": text}
+    if text and _is_us_quote_symbol(text):
         return "/api/v1/findata/us/quote/daily", {"ts_code": text[2:], "limit": 1}
-    target = _realtime_target(text)
+    target = _realtime_target(text) if text else None
     paths = {
         "rt_hk_k": "/api/v1/findata/hk/quote/realtime",
         "rt_etf_k": "/api/v1/findata/etf/realtime",
@@ -416,9 +439,152 @@ def _equity_quote_request(symbol: str) -> tuple[str, dict]:
         "rt_idx_k": "/api/v1/findata/index/quote/realtime",
     }
     if target and target[0] in paths:
-        return paths[target[0]], {"symbols": text}
-    # 待金融库纳入：对不上开放实时表的标的暂时仍读 fin-data。
+        return paths[target[0]], {"symbols": target[1]}
+    if not text:
+        return "/api/v1/realtime/quotes", {"symbols": text}
+    # 待金融库上线：rt_us_k、rt_global_idx。对不上已开放表的标的暂时仍读 fin-data。
     return "/api/v1/realtime/quotes", {"symbols": text}
+
+
+def _decimal_text(value: Any) -> str | None:
+    """JSON 数字字符串保持十进制，不经过 float。"""
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                return None
+            number = Decimal(str(value))
+        else:
+            number = Decimal(str(value).strip())
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not number.is_finite():
+        return None
+    text = format(number, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _as_decimal(value: Any) -> Decimal | None:
+    text = _decimal_text(value)
+    if text is None:
+        return None
+    return Decimal(text)
+
+
+def _scale_text(value: str | None, factor: Decimal, latest: Decimal) -> str | None:
+    if value is None or latest == 0:
+        return None
+    return _decimal_text(Decimal(value) * factor / latest)
+
+
+def _series_points(payload, value_keys=("close", "price", "value")):
+    points = []
+    seen = set()
+    for row in reversed(rows(payload)):
+        day = iso_date(first(row, "trade_date", "date", "nav_date", "as_of"))
+        if not day or day in seen:
+            continue
+        value = None
+        for key in value_keys:
+            value = _decimal_text(row.get(key))
+            if value is not None:
+                break
+        if value is None or Decimal(value) <= 0:
+            continue
+        seen.add(day)
+        points.append(
+            {
+                "date": day,
+                "value": value,
+                "open": _decimal_text(row.get("open")),
+                "high": _decimal_text(row.get("high")),
+                "low": _decimal_text(row.get("low")),
+            }
+        )
+    points.reverse()
+    return points
+
+
+def _factor_map(payload, *, us: bool) -> dict[str, Decimal]:
+    grouped: dict[str, set[str]] = {}
+    for row in rows(payload):
+        day = iso_date(first(row, "trade_date", "date"))
+        factor = row.get("cum_adjfactor")
+        if not day or factor in (None, ""):
+            continue
+        grouped.setdefault(day, set()).add(str(factor).strip())
+    chosen: dict[str, Decimal] = {}
+    for day, values in grouped.items():
+        # 美股同一天出现多个不同因子时，这一天不画。
+        if us and len(values) > 1:
+            continue
+        try:
+            chosen[day] = Decimal(next(iter(values)))
+        except InvalidOperation:
+            continue
+    return chosen
+
+
+def _forward_adjust(points, factors: dict[str, Decimal]):
+    """前复权价 = 价格 × 当天因子 ÷ 最新一天的因子。缺因子的日期不画。"""
+    if not factors:
+        return []
+    latest = factors[max(factors)]
+    if latest == 0:
+        return []
+    adjusted = []
+    for point in points:
+        factor = factors.get(point["date"])
+        if factor is None:
+            continue
+        adjusted.append(
+            {
+                "date": point["date"],
+                "value": _scale_text(point.get("value"), factor, latest),
+                "open": _scale_text(point.get("open"), factor, latest),
+                "high": _scale_text(point.get("high"), factor, latest),
+                "low": _scale_text(point.get("low"), factor, latest),
+            }
+        )
+    return [point for point in adjusted if point.get("value")]
+
+
+def _positive_share(sample: list[Decimal], current: Decimal | None) -> tuple[str | None, int]:
+    kept = [item for item in sample if item > 0]
+    if current is None or current <= 0 or not kept:
+        return None, len(kept)
+    rank = sum(1 for item in kept if item <= current)
+    return _decimal_text(Decimal(rank) / Decimal(len(kept)) * Decimal(100)), len(kept)
+
+
+def _risk_from_closes(closes: list[Decimal]) -> tuple[str | None, str | None]:
+    """250 日波动率年化 252，最大回撤用前复权收盘。结果是百分数的十进制字符串。"""
+    window = closes[-250:]
+    if len(window) < 2:
+        return None, None
+    returns = []
+    for prev, cur in zip(window, window[1:]):
+        if prev == 0 or cur <= 0 or prev <= 0:
+            continue
+        returns.append((cur / prev).ln())
+    vol = None
+    if len(returns) >= 2:
+        mean = sum(returns, Decimal(0)) / Decimal(len(returns))
+        variance = sum((item - mean) ** 2 for item in returns) / Decimal(len(returns) - 1)
+        vol = _decimal_text(variance.sqrt() * Decimal(252).sqrt() * Decimal(100))
+    peak = window[0]
+    drawdown = Decimal(0)
+    for price in window:
+        if price > peak:
+            peak = price
+        if peak > 0:
+            drop = (peak - price) / peak * Decimal(100)
+            if drop > drawdown:
+                drawdown = drop
+    return vol, _decimal_text(drawdown)
 
 
 @router.get("/membership")
@@ -473,7 +639,7 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
             "retryable": True,
         }
     elif asset.asset_kind == "metal":
-        # 待金融库纳入：Au(T+D) 不在 rt_precious 的四个代码里，暂时仍读 fin-data。
+        # 待金融库上线：rt_precious 的 AUTD。上线前仍读现在的 fin-data。
         key = "gds_AUTD" if asset.normalized_code == "AUTD" else asset.normalized_code
         path = "/api/v1/realtime/precious-metals"
         payload, error = await read(path, {"products": key}, timeout=8)
@@ -501,6 +667,19 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
         result = quote_row(row, asset, path)
     else:
         symbol = asset.output("realtime")
+        from .open_cutover import _realtime_target
+        from .quotes import load_watchlist_open_quotes
+
+        sw = _realtime_target(symbol or "")
+        if sw and sw[0] == "rt_sw_k":
+            # 申万先读 rt_sw_k。404 或没有快照时 load 会退 sw_daily，不退 fin-data。
+            _raw, mapped = load_watchlist_open_quotes([symbol])
+            row = mapped.get((symbol or "").strip().lower(), {})
+            return {
+                "instrument": subject(asset),
+                "quote": quote_row(row, asset, row.get("quote_source") or "open_financedb:rt_sw_k"),
+                "errors": [],
+            }
         path, params = _equity_quote_request(symbol)
         if not path:
             result = quote_row({}, asset, "skipped")
@@ -527,6 +706,70 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
     }
 
 
+async def _read_open_rows(
+    dataset_id: str,
+    *,
+    start: str | None = None,
+    end: str | None = None,
+    fields: str | None = None,
+    code: str | None = None,
+):
+    """直接读开放库数据集。路由表里没有的表不能走旧路径，否则会落到 fin-data。"""
+    from .open_financedb import OpenFinanceDbClient, OpenFinanceDbError
+
+    def load():
+        client = OpenFinanceDbClient()
+        collected: list[dict] = []
+        cursor = None
+        restarts = 0
+        while True:
+            try:
+                page = client.get_rows(
+                    dataset_id,
+                    code=code,
+                    start=start,
+                    end=end,
+                    fields=fields,
+                    cursor=cursor,
+                    limit=1000,
+                )
+            except OpenFinanceDbError as exc:
+                if exc.status == 409 and cursor and restarts < 3:
+                    restarts += 1
+                    cursor = None
+                    collected = []
+                    continue
+                raise
+            collected.extend(row for row in page.rows if isinstance(row, dict))
+            if not page.next_cursor or not page.rows:
+                break
+            cursor = page.next_cursor
+        return {"rows": collected, "dataset_id": dataset_id}
+
+    try:
+        return await asyncio.to_thread(load), None
+    except OpenFinanceDbError as exc:
+        return {"rows": []}, {
+            "source": dataset_id,
+            "message": exc.error_code or "open_financedb",
+        }
+
+
+async def _adjusted_daily(path: str, factor_path: str, params: dict, *, us: bool):
+    """日线加复权因子。少于两个点、或因子缺失，都当暂无数据。不再读网页历史。"""
+    payload, error = await read(path, params, timeout=8)
+    factor_payload, factor_error = await read(factor_path, params, timeout=8)
+    problems = [item for item in (error, factor_error) if item]
+    if error or factor_error:
+        return payload, problems, []
+    points = _forward_adjust(
+        _series_points(payload), _factor_map(factor_payload, us=us)
+    )
+    if len(points) < 2:
+        return payload, problems, []
+    return payload, problems, points
+
+
 @router.get("/history")
 async def instrument_history(
     asset: AssetIdentity = Depends(identity),
@@ -537,7 +780,7 @@ async def instrument_history(
         "ts_code": asset.output("ts_code"),
         "start_date": start.replace("-", ""),
         "end_date": date.today().strftime("%Y%m%d"),
-        "limit": 1500,
+        "limit": 1000,
     }
     basis = "unadjusted"
     errors = []
@@ -548,25 +791,17 @@ async def instrument_history(
         basis, source = "unit_nav", "iFund"
     elif asset.asset_kind == "metal":
         if asset.market == "GLOBAL":
-            # 待金融库纳入：伦敦金历史图仍读这份综述。本地开放路由表没有 metal_indicator_daily。
-            path = "/api/v1/composite/gold-snapshot"
-            windows = []
-            cursor = date.fromisoformat(start)
-            while cursor <= date.today():
-                end = min(cursor + timedelta(days=365), date.today())
-                windows.append(
-                    {
-                        "start_date": cursor.isoformat(),
-                        "end_date": end.isoformat(),
-                        "limit": 500,
-                    }
-                )
-                cursor = end + timedelta(days=1)
-            pieces = await asyncio.gather(*(read(path, p) for p in windows))
-            payload = {"items": [r for p, _ in pieces for r in rows(p)]}
-            errors.extend(e for _, e in pieces if e)
+            # 国际金三年图读 metal_indicator_daily，不带 code。不再读 gold-snapshot。
+            path = "metal_indicator_daily"
+            payload, error = await _read_open_rows(
+                path,
+                start=start.replace("-", ""),
+                end=date.today().strftime("%Y%m%d"),
+                fields="trade_date,xau_usd",
+            )
+            errors.extend([error] if error else [])
             error = None
-            points = history_points(payload, value_keys=("xau_usd",))
+            points = _series_points(payload, value_keys=("xau_usd",))
         else:
             path = "/api/v1/findata/spot/gold/daily"
             payload, error = await read(
@@ -581,99 +816,83 @@ async def instrument_history(
             points = history_points(payload)
         source = path
     elif asset.market == "HK":
-        # 港股日线读开放库 hk_daily。价格不复权。
-        path = "/api/v1/findata/hk/quote/daily"
-        payload, error = await read(
-            path,
-            {
+        from .quotes import global_index_code
+
+        named = global_index_code(asset.output("ts_code") or "") or global_index_code(
+            asset.normalized_code or ""
+        )
+        if named == "HSI":
+            # 恒指日线读 index_global。盘中涨跌幅在基金估算里用 02800.HK。
+            path = "/api/v1/findata/index/quote/global"
+            payload, error = await read(path, {**params, "ts_code": "HSI"})
+            points = _series_points(payload)
+            source = path
+            if len(points) < 2:
+                points = []
+        else:
+            # 前复权价 = 价格 × 当天 cum_adjfactor ÷ 最新因子。不再读 /api/v1/web/history。
+            path = "/api/v1/findata/hk/quote/daily"
+            window = {
                 "ts_code": asset.output("ts_code"),
                 "start_date": start.replace("-", ""),
                 "end_date": date.today().strftime("%Y%m%d"),
                 "limit": 1000,
-            },
-            timeout=8,
-        )
-        points = [
-            p
-            for p in history_points(payload)
-            if start <= p["date"] <= date.today().isoformat()
-        ]
-        source = path
-        if error:
-            errors.append(error)
-        error = None
-        if len(points) < 2:
-            # 待金融库纳入：开放库日线不够画图时，暂时仍读 fin-data 的网页历史。
-            # 不把复权价拼进不复权序列，也不改已有点的价格口径。
-            fallback, fallback_error = await read(
-                "/api/v1/web/history",
-                {
-                    "symbol": asset.normalized_code,
-                    "market": "HK",
-                    "days": RANGES[range],
-                },
+            }
+            payload, problems, points = await _adjusted_daily(
+                path,
+                "/api/v1/findata/hk/quote/adj-factor",
+                window,
+                us=False,
             )
-            fallback_points = [
-                p
-                for p in history_points(fallback)
-                if start <= p["date"] <= date.today().isoformat()
-            ]
-            if len(fallback_points) > 1:
-                payload, points = fallback, fallback_points
-                basis, source = "adjusted", "yfinance · adjusted daily"
-            if fallback_error:
-                errors.append(fallback_error)
+            errors.extend(problems)
+            error = None
+            basis = "qfq" if points else "unadjusted"
+            source = path
+            # 待金融库上线：rt_global_idx。恒生科技、国企指数没有写明的替代代码，不另造请求。
     elif asset.market == "US" and _us_history_is_index(asset):
-        # us_daily 没有指数。指定指数表之前按缺失处理，不另加 fin-data 回退。
-        path = "/api/v1/findata/us/quote/daily"
-        payload, error, points = {"rows": []}, None, []
-        source = "skipped"
+        from .quotes import global_index_code
+
+        named = global_index_code(asset.output("ts_code") or "") or global_index_code(
+            asset.normalized_code or ""
+        )
+        if named in {"NDX", "SPX"}:
+            path = "/api/v1/findata/index/quote/global"
+            payload, error = await read(path, {**params, "ts_code": named})
+            points = _series_points(payload)
+            source = path
+            if len(points) < 2:
+                points = []
+        else:
+            # 待金融库上线：rt_global_idx。us_daily 没有指数，NDX 读不到也不换成 IXIC。
+            path = "/api/v1/findata/index/quote/global"
+            payload, error, points = {"rows": []}, None, []
+            source = "skipped"
     elif asset.market == "US":
-        # Maintained us_daily carries unadjusted OHLC. yfinance history is close-only
-        # and rate-limits; use it only when the daily feed has no chart.
         path = "/api/v1/findata/us/quote/daily"
         ts_code = asset.output("ts_code") or asset.normalized_code
-        payload, error = await read(
+        payload, problems, points = await _adjusted_daily(
             path,
+            "/api/v1/findata/us/quote/adj-factor",
             {
                 "ts_code": ts_code,
                 "start_date": start.replace("-", ""),
                 "end_date": date.today().strftime("%Y%m%d"),
-                "limit": 1500,
+                "limit": 1000,
             },
+            us=True,
         )
-        points = [
-            p
-            for p in history_points(payload)
-            if start <= p["date"] <= date.today().isoformat()
-        ]
-        source = path
-        if error:
-            errors.append(error)
+        errors.extend(problems)
         error = None
-        if len(points) < 2:
-            # 待金融库纳入：us_daily 不够画图时，暂时仍读 fin-data 的网页历史。
-            fallback, fallback_error = await read(
-                "/api/v1/web/history",
-                {
-                    "symbol": asset.normalized_code,
-                    "market": "US",
-                    "days": RANGES[range],
-                },
-            )
-            fallback_points = [
-                p
-                for p in history_points(fallback)
-                if start <= p["date"] <= date.today().isoformat()
-            ]
-            if len(fallback_points) > 1:
-                payload, points = fallback, fallback_points
-                basis, source = "adjusted", "yfinance · adjusted daily"
-            if fallback_error:
-                errors.append(fallback_error)
+        basis = "qfq" if points else "unadjusted"
+        source = path
     else:
+        from .open_cutover import is_repo_symbol
+
+        repo = is_repo_symbol(asset.output("ts_code") or asset.normalized_code or "")
         path = (
-            "/api/v1/findata/etf/daily"
+            "/api/v1/findata/bond/repo"
+            if repo
+            else "/api/v1/findata/etf/daily"
             if asset.asset_kind in {"etf", "fund"}
             else "/api/v1/findata/stock/quote/daily"
         )
@@ -683,28 +902,13 @@ async def instrument_history(
     if error:
         errors.append(error)
     points = [p for p in points if start <= p["date"] <= date.today().isoformat()]
+    if len(points) < 2:
+        points = []
     live_as_of = None
-    # Minute candles were retired with XTick. The open session is the realtime
-    # quote's open/high/low/last, dated in the listing's exchange timezone.
-    if asset.asset_kind != "metal" and not otc(asset):
+    # 日线少于两个点就当暂无数据。美股当天那根等 rt_us_k，上线前留空。
+    if asset.asset_kind != "metal" and not otc(asset) and points and asset.market != "US":
         try:
-            if asset.market == "US":
-                # 待金融库纳入：美股没有盘中表。现价读 us_daily，当日 K 线暂时仍读 fin-data。
-                live_payload, _live_error = await read(
-                    "/api/v1/realtime/quotes",
-                    {"symbols": asset.output("realtime")},
-                    timeout=8,
-                )
-                live_rows = rows(live_payload)
-                live = {
-                    "quote": quote_row(
-                        dict(live_rows[0] if live_rows else {}),
-                        asset,
-                        "fin-data · quote",
-                    )
-                }
-            else:
-                live = await instrument_quote(asset)
+            live = await instrument_quote(asset)
         except Exception:
             live = {}
         points, live_as_of = merge_live_candle(
@@ -724,7 +928,7 @@ async def instrument_history(
         "source": source,
         "live": bool(live_as_of),
         "live_as_of": live_as_of,
-        "live_source": "fin-data · realtime/quotes OHLC" if live_as_of else None,
+        "live_source": "open · realtime OHLC" if live_as_of else None,
         "read_source": (
             payload.get("_read_source") if isinstance(payload, dict) else None
         ),
@@ -1160,147 +1364,293 @@ def events_from(onepage):
     return result
 
 
+def _latest_row(payload):
+    found = [row for row in rows(payload) if isinstance(row, dict)]
+    if not found:
+        return {}
+    return max(found, key=lambda row: str(row.get("trade_date") or row.get("end_date") or ""))
+
+
+def _put_metric(metrics, key, value, **extra):
+    if value is None:
+        return
+    for item in metrics:
+        if item.get("key") == key:
+            item["value"] = value
+            item["available"] = True
+            item.update(extra)
+            return
+    metrics.append({"key": key, "value": value, "available": True, **extra})
+
+
 async def stock_detail(asset):
-    # 待金融库纳入：个股综述、网页行情和主数据档案没有对应的单表，暂时仍读 fin-data。
-    # 港股、美股三张报表走已对上的 fina 路径，由代理改读开放库。
+    """档案里已有开放表的块改读那些表。网页报价和 instruments 不再请求。"""
     is_cn = asset.market in {"SH", "SZ", "BJ", "CN"}
-    path = (
-        "/api/v1/composite/onepage"
-        if is_cn
-        else f"/api/v1/composite/{asset.market.lower()}-stock-dossier"
-    )
-    plans = [
-        read(
-            path,
-            (
-                {"code": asset.normalized_code}
-                if is_cn or asset.market == "HK"
-                else {"symbol": asset.normalized_code}
+    ts_code = asset.output("ts_code") or asset.normalized_code
+    window = {"ts_code": ts_code, "limit": 8}
+    if is_cn:
+        plans = {
+            "basic": ("/api/v1/findata/stock/basic", {"ts_code": ts_code, "limit": 1}),
+            "company": ("/api/v1/findata/stock/company", {"ts_code": ts_code, "limit": 1}),
+            "member": ("/api/v1/findata/index/member/sw", {"ts_code": ts_code, "limit": 20}),
+            "daily_basic": (
+                "/api/v1/findata/stock/daily-basic",
+                {"ts_code": ts_code, "limit": 1000, "fields": "trade_date,pe_ttm,pb,total_mv,dv_ttm,turnover_rate"},
             ),
-        )
-    ]
-    if not is_cn:
-        plans += [
-            read(
-                "/api/v1/web/quote",
-                {
-                    "symbol": asset.normalized_code,
-                    "market": asset.market,
-                    "source": "yfinance",
-                },
-            )
-        ]
-        plans += [
-            read(
-                f"/api/v1/findata/{asset.market.lower()}/fina/{table}",
-                {
-                    "ts_code": asset.output("ts_code") or asset.normalized_code,
-                    "limit": 3,
-                },
-            )
-            for table in ("income", "balancesheet", "cashflow")
-        ]
-    master_market = asset.output("ts_code").split(".")[-1] if is_cn else asset.market
-    plans.append(
-        read(f"/api/v1/instruments/{master_market}/{asset.normalized_code}", timeout=6)
-    )
-    done = await asyncio.gather(*plans)
-    errors = [e for _, e in done if e]
-    onepage, dossier = (obj(done[0][0]), {}) if is_cn else ({}, obj(done[0][0]))
-    web = obj(done[1][0]) if not is_cn else {}
-    statements = dict(
-        zip(("income", "balancesheet", "cashflow"), [p for p, _ in done[2:-1]])
-    )
-    master = obj(obj(done[-1][0]).get("item"))
-    basic = obj(dossier.get("fundamentals"))
+            "daily": (
+                "/api/v1/findata/stock/quote/daily",
+                {"ts_code": ts_code, "limit": 1000, "fields": "trade_date,close"},
+            ),
+            "adj": (
+                "/api/v1/findata/stock/quote/adj-factor",
+                {"ts_code": ts_code, "limit": 1000, "fields": "trade_date,adj_factor"},
+            ),
+            "fina": ("/api/v1/findata/fina/indicator", {**window, "limit": 1}),
+            "income": ("/api/v1/findata/fina/income", window),
+            "balancesheet": ("/api/v1/findata/fina/balancesheet", window),
+            "cashflow": ("/api/v1/findata/fina/cashflow", window),
+            "mainbz": ("/api/v1/findata/fina/mainbz", {**window, "type": "P"}),
+            "anns": ("/api/v1/findata/stock/anns", {**window, "limit": 12}),
+            # 待金融库上线：eps_consensus、industry_peer_valuation。这两块仍读 fin-data。
+            "onepage": ("/api/v1/composite/onepage", {"code": asset.normalized_code}),
+        }
+    elif asset.market == "HK":
+        plans = {
+            "basic": ("/api/v1/findata/hk/basic", {"ts_code": ts_code, "limit": 1}),
+            "fina": ("/api/v1/findata/hk/fina/indicator", {**window, "limit": 1}),
+            "daily_adj": ("/api/v1/findata/hk/quote/daily-adj", {**window, "limit": 1}),
+            "income": ("/api/v1/findata/hk/fina/income", window),
+            "balancesheet": ("/api/v1/findata/hk/fina/balancesheet", window),
+            "cashflow": ("/api/v1/findata/hk/fina/cashflow", window),
+            # 待金融库上线：ggt_top10。港股通前十仍读 fin-data。
+            "dossier": (
+                "/api/v1/composite/hk-stock-dossier",
+                {"code": asset.normalized_code},
+            ),
+        }
+    else:
+        plans = {
+            "basic": ("/api/v1/findata/us/basic", {"ts_code": ts_code, "limit": 1}),
+            "fina": ("/api/v1/findata/us/fina/indicator", {**window, "limit": 1}),
+            "daily": ("/api/v1/findata/us/quote/daily", {**window, "limit": 1}),
+            "daily_adj": ("/api/v1/findata/us/quote/daily-adj", {**window, "limit": 1}),
+            "income": ("/api/v1/findata/us/fina/income", window),
+            "balancesheet": ("/api/v1/findata/us/fina/balancesheet", window),
+            "cashflow": ("/api/v1/findata/us/fina/cashflow", window),
+        }
+    keys = list(plans)
+    done = await asyncio.gather(*(read(path, query) for path, query in plans.values()))
+    loaded = {key: payload for key, (payload, _error) in zip(keys, done)}
+    errors = [error for _payload, error in done if error]
+    basic_row = _latest_row(loaded.get("basic")) or obj(obj(loaded.get("basic")).get("item"))
+    fina_row = _latest_row(loaded.get("fina"))
+    daily_basic = rows(loaded.get("daily_basic"))
+    latest_basic = _latest_row(loaded.get("daily_basic"))
+    daily_adj = _latest_row(loaded.get("daily_adj"))
+    latest_daily = _latest_row(loaded.get("daily"))
     info = subject(asset)
+    # 港美行业、公司简介、银行专项和研究画像留空，不再为它们打网页行情。
+    industry = ""
+    if is_cn:
+        members = [
+            row
+            for row in rows(loaded.get("member"))
+            if str(row.get("is_new") or "Y").upper() in {"Y", "1", "TRUE"}
+        ]
+        industry = str((members[0] if members else {}).get("l1_name") or "")
+    company = _latest_row(loaded.get("company"))
+    name = first(basic_row, "name", "csname") or ""
     info.update(
         {
-            "name": master.get("name")
-            or first(onepage, "name")
-            or first(dossier, "name", "security_name")
-            or basic.get("name")
-            or web.get("longname"),
-            "name_en": master.get("name_en"),
-            "currency": master.get("currency") or info["currency"],
-            "list_date": master.get("list_date"),
-            "list_status": master.get("list_status"),
-            "industry": (onepage.get("industry") or {}).get("label")
-            or web.get("industry")
-            or basic.get("ind_type"),
-            "business_summary": web.get("business_summary"),
-            "profile": onepage.get("profile") or {},
+            "name": name or None,
+            "name_en": first(basic_row, "enname", "cname"),
+            "currency": (
+                "CNY"
+                if is_cn
+                else first(basic_row, "curr_type")
+                or ("USD" if asset.market == "US" else info["currency"])
+            ),
+            "list_date": iso_date(basic_row.get("list_date")) or basic_row.get("list_date"),
+            "list_status": basic_row.get("list_status"),
+            "industry": industry or None,
+            "business_summary": company.get("introduction") if is_cn else None,
+            "profile": {"introduction": company.get("introduction")} if is_cn and company.get("introduction") else {},
         }
     )
-    metrics, profitability = stock_metrics(onepage, dossier, web)
-    for m in metrics:
-        if m["unit"] == "currency":
-            m["currency"] = web.get("currency") or info["currency"]
-    info["profitability"] = profitability
-    nested_errors = (
-        onepage.get("errors") or (dossier.get("_meta") or {}).get("failed_fields") or []
-    )
-    if nested_errors:
-        errors.append(
-            {
-                "code": "partial",
-                "source": "fin-data",
-                "sections": list(nested_errors)[:30],
-                "retryable": True,
-            }
+    total_mv = latest_basic.get("total_mv") if is_cn else daily_adj.get("total_mv") or latest_daily.get("total_mv")
+    mv_text = None
+    mv = _as_decimal(total_mv)
+    if mv is not None and is_cn:
+        mv_text = _decimal_text(mv * Decimal(10000))
+    elif mv is not None:
+        mv_text = _decimal_text(mv)
+    synthetic = {
+        "snapshot": {
+            "pe_ttm": latest_basic.get("pe_ttm") or latest_daily.get("pe_ttm") or fina_row.get("pe_ttm"),
+            "pb": latest_basic.get("pb") or latest_daily.get("pb") or fina_row.get("pb"),
+            "total_mv": total_mv,
+            "dividend_yield": latest_basic.get("dv_ttm") or fina_row.get("dv_ttm"),
+            "turnover_rate": latest_basic.get("turnover_rate"),
+            "trade_date": latest_basic.get("trade_date") or latest_daily.get("trade_date"),
+        },
+        "fundamental": {
+            "roe": fina_row.get("roe"),
+            "tr_yoy": fina_row.get("tr_yoy") or fina_row.get("or_yoy"),
+            "netprofit_yoy": fina_row.get("netprofit_yoy"),
+            "grossprofit_margin": fina_row.get("grossprofit_margin"),
+            "netprofit_margin": fina_row.get("netprofit_margin"),
+            "debt_to_assets": fina_row.get("debt_to_assets"),
+        },
+        "statements": {
+            "income": loaded.get("income"),
+            "balancesheet": loaded.get("balancesheet"),
+            "cashflow": loaded.get("cashflow"),
+            "mainbz": loaded.get("mainbz"),
+        },
+        "announcements": loaded.get("anns"),
+        "report_period": fina_row.get("end_date"),
+    }
+    # 一致预期和同业对比继续读 fin-data。银行卡片不从这里带出来。
+    legacy = obj(loaded.get("onepage")) if is_cn else {}
+    cards = obj(legacy.get("cards"))
+    forward = cards.get("forward_pe") if isinstance(cards, dict) else None
+    if forward:
+        synthetic["cards"] = {"forward_pe": forward}
+    dossier = {}
+    if asset.market == "HK":
+        raw_dossier = obj(loaded.get("dossier"))
+        ggt = raw_dossier.get("ggt")
+        if ggt:
+            dossier = {"ggt": ggt}
+        meta = (raw_dossier.get("_meta") or {}).get("failed_fields") or []
+        if meta:
+            errors.append(
+                {
+                    "code": "partial",
+                    "source": "fin-data",
+                    "sections": list(meta)[:30],
+                    "retryable": True,
+                }
+            )
+    comparable = legacy.get("comparable") if isinstance(legacy.get("comparable"), dict) else {}
+    synthetic["comparable"] = comparable
+    metrics, profitability = stock_metrics(synthetic, dossier, {})
+    if mv_text is not None:
+        _put_metric(
+            metrics,
+            "market_cap",
+            mv_text,
+            unit="currency",
+            source="open_financedb:daily_basic" if is_cn else "open_financedb:daily_adj",
         )
-    segments = rows((onepage.get("statements") or {}).get("mainbz"))
-    # Keep segments in one disclosed reporting period.
-    latest = max((str(r.get("end_date") or "") for r in segments), default="")
+    if is_cn and daily_basic:
+        pe_now = _as_decimal(latest_basic.get("pe_ttm"))
+        pb_now = _as_decimal(latest_basic.get("pb"))
+        pe_text, pe_n = _positive_share(
+            [item for item in (_as_decimal(row.get("pe_ttm")) for row in daily_basic) if item is not None],
+            pe_now,
+        )
+        pb_text, pb_n = _positive_share(
+            [item for item in (_as_decimal(row.get("pb")) for row in daily_basic) if item is not None],
+            pb_now,
+        )
+        _put_metric(
+            metrics,
+            "pe_percentile",
+            pe_text,
+            unit="%",
+            sample_count=pe_n,
+            source="open_financedb:daily_basic",
+            derived_method="latest 1000 daily_basic rows with pe_ttm > 0",
+        )
+        _put_metric(
+            metrics,
+            "pb_percentile",
+            pb_text,
+            unit="%",
+            sample_count=pb_n,
+            source="open_financedb:daily_basic",
+            derived_method="latest 1000 daily_basic rows with pb > 0",
+        )
+        factors = {
+            iso_date(row.get("trade_date")): _as_decimal(row.get("adj_factor"))
+            for row in rows(loaded.get("adj"))
+        }
+        factors = {day: factor for day, factor in factors.items() if day and factor is not None}
+        closes = []
+        if factors:
+            latest_factor = factors[max(factors)]
+            for row in sorted(rows(loaded.get("daily")), key=lambda item: str(item.get("trade_date") or "")):
+                day = iso_date(row.get("trade_date"))
+                close = _as_decimal(row.get("close"))
+                factor = factors.get(day)
+                if close is None or factor is None or latest_factor == 0:
+                    continue
+                closes.append(close * factor / latest_factor)
+        vol, drawdown = _risk_from_closes(closes)
+        _put_metric(
+            metrics,
+            "volatility_250d",
+            vol,
+            unit="%",
+            source="open_financedb:daily",
+            derived_method="forward-adjusted close; 250 sessions; annualized with 252",
+        )
+        _put_metric(
+            metrics,
+            "max_drawdown_250d",
+            drawdown,
+            unit="%",
+            source="open_financedb:daily",
+            derived_method="forward-adjusted close; peak-to-trough",
+        )
+    for item in metrics:
+        if item.get("unit") == "currency" and not item.get("currency"):
+            item["currency"] = info["currency"]
+    info["profitability"] = profitability
+    statements = {
+        "income": loaded.get("income"),
+        "balancesheet": loaded.get("balancesheet"),
+        "cashflow": loaded.get("cashflow"),
+    }
+    segments = rows(loaded.get("mainbz"))
+    latest = max((str(row.get("end_date") or "") for row in segments), default="")
     segments = [
         {
-            "name": r.get("bz_item"),
-            "value": number(r.get("bz_sales")),
-            "period": r.get("end_date"),
-            "currency": r.get("curr_type") or "CNY",
+            "name": row.get("bz_item"),
+            "value": _decimal_text(row.get("bz_sales")),
+            "period": row.get("end_date"),
+            "currency": row.get("curr_type") or "CNY",
         }
-        for r in segments
-        if str(r.get("end_date") or "") == latest
+        for row in segments
+        if str(row.get("end_date") or "") == latest
     ][:10]
-    comparable = (
-        onepage.get("comparable")
-        if isinstance(onepage.get("comparable"), dict)
-        else {}
-    )
-    industry = (
-        comparable.get("industry")
-        if isinstance(comparable.get("industry"), dict)
-        else {}
-    )
+    industry_block = comparable.get("industry") if isinstance(comparable.get("industry"), dict) else {}
     peers = [
         {
-            "symbol": r.get("ts_code"),
-            "name": r.get("name"),
-            "pe": number(first(r, "pe_ttm", "pe")),
-            "pb": number(r.get("pb")),
-            "roe": number(r.get("roe")),
+            "symbol": row.get("ts_code"),
+            "name": row.get("name"),
+            "pe": _decimal_text(first(row, "pe_ttm", "pe")),
+            "pb": _decimal_text(row.get("pb")),
+            "roe": _decimal_text(row.get("roe")),
         }
-        for r in rows(comparable)[:5]
+        for row in rows(comparable)[:5]
     ]
+    events_source = {"announcements": loaded.get("anns")} if is_cn else {}
     return {
         "instrument": info,
         "metrics": metrics,
-        "financials": financial_rows(
-            onepage,
-            statements,
-            dossier,
-            "CNY" if is_cn else basic.get("currency") or web.get("financial_currency"),
-        ),
+        "financials": financial_rows(synthetic, statements, {}, "CNY" if is_cn else info["currency"]),
         "peers": peers,
         "peers_as_of": comparable.get("date"),
-        "peers_industry": industry.get("name") or None,
-        "peers_level": industry.get("level") or None,
+        "peers_industry": industry_block.get("name") or None,
+        "peers_level": industry_block.get("level") or None,
         "peers_basis": "industry_valuation_extremes" if peers else None,
         "segments": segments,
-        "events": events_from(onepage),
+        "events": events_from(events_source) if is_cn else [],
         "errors": errors,
-        "stale": bool((onepage.get("cache") or {}).get("stale") or web.get("_stale")),
-        "as_of": onepage.get("as_of") or basic.get("end_date"),
+        "stale": False,
+        "as_of": synthetic["snapshot"].get("trade_date") or fina_row.get("end_date"),
     }
 
 
@@ -1462,20 +1812,17 @@ async def fund_detail(asset):
     # Listed ETF: exchange price and OTC NAV are never conflated.
     code = asset.normalized_code
     ts_code = asset.output("ts_code")
-    master_market = ts_code.split(".")[-1] if "." in ts_code else "SH"
     done = await asyncio.gather(
         read("/api/v1/findata/etf/basic", {"ts_code": ts_code}),
         read(
             "/api/v1/findata/fund/portfolio",
             {"ts_code": ts_code, "limit": 30},
         ),
-        read(f"/api/v1/instruments/{master_market}/{code}", timeout=6),
         read(f"/api/fund/{code}", ifund=True),
     )
     base = next(iter(rows(done[0][0])), {})
     holdings = rows(done[1][0])
-    master = obj(obj(done[2][0]).get("item"))
-    ifund_base, ifund_detail = ifund_detail_blob(obj(done[3][0]))
+    ifund_base, ifund_detail = ifund_detail_blob(obj(done[2][0]))
     benchmark = present_benchmark(
         first(base, "index_name", "track_index") or ifund_detail.get("benchmark")
     )
@@ -1492,8 +1839,7 @@ async def fund_detail(asset):
     return {
         "instrument": {
             **subject(asset),
-            "name": first(master, "name")
-            or first(base, "name", "extname", "csname")
+            "name": first(base, "name", "extname", "csname")
             or first(ifund_detail, "fund_name", "name")
             or ifund_base.get("name"),
             "fund_type": present_fund_type(first(base, "fund_type"), "ETF"),
@@ -1506,9 +1852,7 @@ async def fund_detail(asset):
             "custodian_bank": first(base, "custod_name")
             or ifund_detail.get("custodian_bank"),
             "management_fee": base.get("mgt_fee"),
-            "list_date": iso_date(first(base, "list_date") or master.get("list_date"))
-            or first(base, "list_date")
-            or master.get("list_date"),
+            "list_date": iso_date(first(base, "list_date")) or first(base, "list_date"),
             "trade_date": ifund_detail.get("trade_date"),
         },
         "holdings": [r for r in holdings if str(r.get("period") or "") == period][:10],
@@ -1517,56 +1861,119 @@ async def fund_detail(asset):
     }
 
 
+def _open_metric(key, value, unit, *, as_of=None, source=""):
+    text = _decimal_text(value)
+    return {
+        "key": key,
+        "value": text,
+        "unit": unit,
+        "available": text is not None,
+        "as_of": as_of,
+        "source": source,
+    }
+
+
 async def gold_detail(asset):
-    # 待金融库纳入：实际利率、美元指数、COT 没有对应单表，暂时仍读 fin-data。
-    done = await asyncio.gather(
-        read("/api/v1/composite/gold-context"),
-        read("/api/v1/composite/gold-snapshot", {"limit": 2}),
+    """黄金详情改读已上线的表。美元指数等 usd_index_daily，上线前仍读 fin-data。"""
+    from .quotes import load_precious_quotes
+
+    tips_payload, tips_error = await read(
+        "/api/v1/findata/rate/us-trycr",
+        {"limit": 2, "fields": "date,y10"},
     )
-    context = obj(done[0][0])
-    specs = [
-        ("tips", "real_rate_tips_10y", "tips_10y_pct", "%"),
-        ("dxy", "dxy", "value", ""),
-        ("gold_silver", "gold_silver_ratio", "current_ratio", "x"),
-        ("cot", "cftc_cot_gold", "noncomm_net", "contracts"),
-    ]
-    metrics = []
-    for key, block, field, unit in specs:
-        r = obj(context.get(block))
-        metrics.append(
-            metric(
-                key,
-                r.get(field),
-                unit,
-                as_of=r.get("as_of"),
-                source="fin-data · gold context",
-            )
-        )
-    snapshot = next(
-        iter(
-            sorted(
-                rows(done[1][0]),
-                key=lambda r: str(r.get("trade_date") or ""),
-                reverse=True,
-            )
+    tips = _latest_row(tips_payload)
+    try:
+        _raw, precious = load_precious_quotes(["XAUUSD", "XAGUSD"])
+    except Exception:
+        precious = {}
+    gold = precious.get("xauusd") or {}
+    silver = precious.get("xagusd") or {}
+    gold_px = _as_decimal(gold.get("last"))
+    silver_px = _as_decimal(silver.get("last"))
+    intraday_ratio = (
+        _decimal_text(gold_px / silver_px)
+        if gold_px is not None and silver_px not in (None, 0)
+        else None
+    )
+    gsr_payload, gsr_error = await _read_open_rows(
+        "metal_indicator_daily",
+        fields="trade_date,gsr",
+    )
+    gsr = _latest_row(gsr_payload)
+    cot_payload, cot_error = await read(
+        "/v1/datasets/cftc_comex_gold/rows",
+        {"limit": 1, "fields": "report_date,noncomm_net"},
+    )
+    cot = _latest_row(cot_payload)
+    holding_payload, holding_error = await read(
+        "/v1/datasets/issuer_bullion_holding/rows",
+        {"code": "GLD", "limit": 1, "fields": "as_of,tons"},
+    )
+    holding = _latest_row(holding_payload)
+    change_payload, change_error = await _read_open_rows(
+        "bullion_holding_change",
+        code="GLD",
+        fields="as_of,change_tons,prev_as_of",
+    )
+    change = _latest_row(change_payload)
+    # 待金融库上线：usd_index_daily。DXY 继续读现在的 fin-data。
+    dxy_payload, dxy_error = await read("/api/v1/composite/gold-snapshot", {"limit": 1})
+    dxy_row = _latest_row(dxy_payload)
+    ratio = intraday_ratio or _decimal_text(gsr.get("gsr"))
+    ratio_as_of = gold.get("time") if intraday_ratio else gsr.get("trade_date")
+    ratio_source = (
+        "open_financedb:rt_precious"
+        if intraday_ratio
+        else "open_financedb:metal_indicator_daily"
+    )
+    metrics = [
+        _open_metric(
+            "tips",
+            tips.get("y10"),
+            "%",
+            as_of=tips.get("date"),
+            source="open_financedb:us_trycr",
         ),
-        {},
-    )
-    metrics += [
         metric(
+            "dxy",
+            dxy_row.get("dxy"),
+            "",
+            as_of=dxy_row.get("trade_date"),
+            source="fin-data · gold snapshot",
+        ),
+        _open_metric(
+            "gold_silver",
+            ratio,
+            "x",
+            as_of=ratio_as_of,
+            source=ratio_source,
+        ),
+        _open_metric(
+            "cot",
+            cot.get("noncomm_net") or cot.get("net_noncomm"),
+            "contracts",
+            as_of=cot.get("report_date"),
+            source="open_financedb:cftc_comex_gold",
+        ),
+        _open_metric(
             "gld_tons",
-            snapshot.get("gld_tons"),
+            holding.get("tons"),
             "tonnes",
-            as_of=snapshot.get("trade_date"),
-            source="fin-data · gold snapshot",
+            as_of=holding.get("as_of"),
+            source="open_financedb:issuer_bullion_holding",
         ),
-        metric(
+        _open_metric(
             "gld_change",
-            snapshot.get("gld_tons_chg"),
+            change.get("change_tons"),
             "tonnes",
-            as_of=snapshot.get("trade_date"),
-            source="fin-data · gold snapshot",
+            as_of=change.get("as_of"),
+            source="open_financedb:bullion_holding_change",
         ),
+    ]
+    errors = [
+        item
+        for item in (tips_error, gsr_error, cot_error, holding_error, change_error, dxy_error)
+        if item
     ]
     return {
         "instrument": {
@@ -1578,11 +1985,11 @@ async def gold_detail(asset):
             ),
         },
         "metrics": metrics,
-        "errors": [e for _, e in done if e],
-        "as_of": context.get("as_of"),
+        "errors": errors,
+        "as_of": tips.get("date") or gsr.get("trade_date"),
         "facts": {
             "quote_unit": "USD / troy oz" if asset.market == "GLOBAL" else "CNY / g",
-            "grams_per_ounce": 31.1034768,
+            "grams_per_ounce": "31.1034768",
         },
     }
 

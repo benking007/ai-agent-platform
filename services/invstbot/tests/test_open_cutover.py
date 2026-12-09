@@ -82,6 +82,21 @@ class OpenCutoverTests(unittest.TestCase):
         self.assertEqual(_realtime_target("000001.SH"), ("rt_idx_k", "000001.SH"))
         self.assertEqual(_realtime_target("sz399006"), ("rt_idx_k", "399006.SZ"))
         self.assertEqual(_realtime_target("sh600519"), ("rt_k", "600519.SH"))
+        self.assertEqual(_realtime_target("sh510300"), ("rt_etf_k", "510300.SH"))
+        self.assertEqual(_realtime_target("sh518880"), ("rt_etf_k", "518880.SH"))
+        self.assertEqual(_realtime_target("sz159915"), ("rt_etf_k", "159915.SZ"))
+        self.assertEqual(_realtime_target("sh501018"), ("rt_etf_k", "501018.SH"))
+        self.assertEqual(_realtime_target("sh508000"), ("rt_etf_k", "508000.SH"))
+        self.assertEqual(_realtime_target("sz180101"), ("rt_etf_k", "180101.SZ"))
+        self.assertIsNone(_realtime_target("sh880001"))
+        self.assertIsNone(_realtime_target("sh881001"))
+        self.assertIsNone(_realtime_target("sh900901"))
+        self.assertIsNone(_realtime_target("sz200001"))
+        self.assertIsNone(_realtime_target("sh204001"))
+        self.assertIsNone(_realtime_target("sz131810"))
+        self.assertIsNone(_realtime_target("bj830001"))
+        self.assertEqual(_realtime_target("bj920001"), ("rt_k", "920001.BJ"))
+        self.assertEqual(_realtime_target("801010.SI"), ("rt_sw_k", "801010.SI"))
 
     def test_rows_over_1000_page_with_cursor_and_restart_after_409(self) -> None:
         calls: list[tuple[str | None, str | None]] = []

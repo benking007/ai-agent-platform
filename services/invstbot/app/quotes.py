@@ -27,7 +27,7 @@ from .a_share_open import (
 )
 from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .db import get_conn
-from .open_cutover import _realtime_target
+from .open_cutover import _realtime_target, bse_old_ts_code, no_realtime_symbol
 from .open_financedb import OpenFinanceDbClient, OpenFinanceDbError
 from .proxy import _proxy_get
 
@@ -190,7 +190,12 @@ _DAILY_FALLBACK = {
     "rt_k": ("daily", "pct_chg"),
     "rt_etf_k": ("fund_daily", "pct_chg"),
     "rt_hk_k": ("hk_daily", "pct_chg"),
+    # 交易所指数和申万指数还没按用户授权发布时，实时接口是 404。退日线，不退 fin-data。
+    "rt_idx_k": ("index_daily", "pct_chg"),
+    "rt_sw_k": ("sw_daily", "pct_change"),
 }
+_BSE_MAP: dict[str, str] | None = None
+_INDEX_GLOBAL_CODES = frozenset({"NDX", "SPX", "HSI"})
 _PRECIOUS_CODES = frozenset({"XAUUSD", "XAGUSD", "GC", "AU9999"})
 # us_daily 没有这些指数。金融库指定指数表之前，不向 us_daily 要它们。
 _US_INDEX_TICKERS = frozenset({
@@ -275,6 +280,65 @@ def _hk_ts_code(symbol: str) -> str | None:
     return f"{digits[-5:].zfill(5)}.HK"
 
 
+def _bse_n_code(client: OpenFinanceDbClient, old_code: str) -> str | None:
+    """北交所旧代码换成现行代码。全表缓存在进程里，不按旧代码过滤。"""
+    global _BSE_MAP
+    if _BSE_MAP is None:
+        mapping: dict[str, str] = {}
+        cursor: str | None = None
+        restarts = 0
+        while True:
+            try:
+                page = client.get_rows("bse_mapping", cursor=cursor, limit=1000)
+            except OpenFinanceDbError as exc:
+                if exc.status == 409 and cursor and restarts < 3:
+                    restarts += 1
+                    cursor = None
+                    mapping.clear()
+                    continue
+                mapping = {}
+                break
+            for row in page.rows:
+                if not isinstance(row, dict):
+                    continue
+                old = str(row.get("o_code") or "").strip().upper()
+                new = str(row.get("n_code") or "").strip().upper()
+                if not old or not new:
+                    continue
+                mapping[old] = new
+                mapping[old.split(".", 1)[0]] = new
+            if not page.next_cursor or not page.rows:
+                break
+            cursor = page.next_cursor
+        _BSE_MAP = mapping
+    key = old_code.strip().upper()
+    return _BSE_MAP.get(key) or _BSE_MAP.get(key.split(".", 1)[0])
+
+
+def global_index_code(symbol: str) -> str | None:
+    """基金估算里已经写明过渡读法的指数。只认 NDX、SPX、HSI。"""
+    raw = (symbol or "").strip()
+    body = raw
+    low = raw.lower()
+    if low.startswith(("us", "hk")) and len(raw) > 2 and raw[2].isalpha():
+        body = raw[2:]
+    code = body.upper().split(".", 1)[0]
+    if code in _INDEX_GLOBAL_CODES:
+        return code
+    return None
+
+
+def load_index_global_quote(symbol: str) -> dict | None:
+    """``index_global`` 的最新一行。读不到就缺着，NDX 不换成 IXIC。"""
+    code = global_index_code(symbol)
+    if code is None:
+        return None
+    row = _latest_daily(OpenFinanceDbClient(), "index_global", code)
+    if row is None:
+        return None
+    return _quote_from_daily(symbol, row, "pct_chg", "open_financedb:index_global")
+
+
 def classify_watchlist_symbols(
     symbols: list[str],
 ) -> tuple[list[str], list[str], list[str], list[str]]:
@@ -291,6 +355,11 @@ def classify_watchlist_symbols(
             precious.append(text)
             continue
         if _is_fx_quote_symbol(text):
+            continue
+        if no_realtime_symbol(text):
+            continue
+        if bse_old_ts_code(text):
+            realtime.append(text)
             continue
         if _is_us_quote_symbol(text):
             if is_us_index_symbol(text):
@@ -364,7 +433,8 @@ def _realtime_body(client: OpenFinanceDbClient, dataset_id: str, codes: list[str
     try:
         body = client.get_realtime(dataset_id, codes)
     except OpenFinanceDbError as exc:
-        if exc.status == 503 or exc.error_code == "realtime_unavailable":
+        # 404：这张实时表还没对当前调用方发布。申万和交易所指数改读日线。
+        if exc.status in (404, 503) or exc.error_code == "realtime_unavailable":
             return {"rows": [], "missing": [code.upper() for code in codes]}
         raise
     if not isinstance(body, dict):
@@ -383,6 +453,13 @@ def load_watchlist_open_quotes(symbols: list[str]) -> tuple[list[dict], dict[str
     client = OpenFinanceDbClient()
     grouped: dict[str, list[tuple[str, str]]] = {}
     for symbol in symbols:
+        old = bse_old_ts_code(symbol)
+        if old:
+            mapped = _bse_n_code(client, old)
+            if not mapped:
+                continue
+            grouped.setdefault("rt_k", []).append((symbol, mapped))
+            continue
         target = _realtime_target(symbol)
         if not target:
             continue
@@ -658,7 +735,11 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
         return {}
     _QUOTE_DEGRADED.set(False)
     _QUOTE_PARTIAL.set(False)
-    a_share = [symbol for symbol in parts if a_share_equity_open_code(symbol)]
+    a_share = [
+        symbol
+        for symbol in parts
+        if a_share_equity_open_code(symbol) and bse_old_ts_code(symbol) is None
+    ]
     other = [symbol for symbol in parts if symbol not in a_share]
     last_exc: BaseException | None = None
     for attempt in range(1, _REALTIME_ATTEMPTS + 1):
@@ -682,7 +763,7 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
                     _rows, mapped = await asyncio.to_thread(load_precious_quotes, precious)
                     qmap.update(mapped)
                 if pending:
-                    # 待金融库纳入：外汇已跳过。其余对不上开放实时表的标的暂时仍读 fin-data。
+                    # 待金融库上线：rt_global_idx、rt_us_k。对不上已开放实时表的标的仍读 fin-data。
                     payload = await _proxy_get(
                         "/api/v1/realtime/quotes", {"symbols": ",".join(pending)}
                     )

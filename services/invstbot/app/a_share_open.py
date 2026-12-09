@@ -57,6 +57,8 @@ def a_share_equity_open_code(symbol: str) -> str | None:
     raw = (symbol or "").strip()
     if not raw:
         return None
+    if raw.upper().endswith(".SI"):
+        return None
     low = raw.lower()
     if low.startswith(("hk", "us")):
         return None
