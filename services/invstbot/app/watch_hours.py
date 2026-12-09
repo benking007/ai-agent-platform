@@ -8,11 +8,9 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-import httpx
-
 from templates.task_scripts._common import normalize_security
 
-from . import config
+from .open_financedb import OpenFinanceDbClient, OpenFinanceDbError
 
 logger = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -24,6 +22,7 @@ SESSIONS = {
 }
 _calendar_cache: dict[tuple[str, str], tuple[bool, float]] = {}
 _calendar_lock = threading.Lock()
+_CALENDARS = {"A": "trade_cal", "HK": "hk_tradecal", "US": "us_tradecal"}
 
 
 def infer_market(params: dict) -> str:
@@ -48,17 +47,18 @@ def is_trading_day(market: str, day, *, today) -> bool:
                 del _calendar_cache[old]
         if key in _calendar_cache:
             return _calendar_cache[key][0]
-        kind = {"A": "stock", "HK": "hk", "US": "us"}[market]
+        dataset_id = _CALENDARS[market]
         try:
-            from .open_cutover import read_legacy
-
-            payload = read_legacy(
-                f"/api/v1/findata/{kind}/trade-cal",
-                {"start_date": key[1], "end_date": key[1]},
+            page = OpenFinanceDbClient().get_rows(
+                dataset_id,
+                start=key[1],
+                end=key[1],
+                fields="cal_date,is_open",
+                limit=20,
             )
-            rows = payload.get("rows") or []
+            rows = [row for row in page.rows if isinstance(row, dict)]
             values = [
-                str(row["is_open"])
+                str(row.get("is_open"))
                 for row in rows
                 if str(row.get("cal_date", key[1])).replace("-", "") == key[1]
             ]
@@ -66,7 +66,14 @@ def is_trading_day(market: str, day, *, today) -> bool:
                 raise ValueError("invalid trade calendar response")
             opened = any(v in {"1", "True"} for v in values)
             ttl = 86400
-        except (httpx.HTTPError, ValueError, TypeError, KeyError, OSError, RuntimeError):
+        except (
+            OpenFinanceDbError,
+            ValueError,
+            TypeError,
+            KeyError,
+            OSError,
+            RuntimeError,
+        ):
             logger.warning("watch calendar unavailable: %s %s; using weekdays", *key)
             opened = day.weekday() < 5
             ttl = 60  # Retry soon after an upstream outage, without a poll storm.

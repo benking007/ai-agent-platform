@@ -31,7 +31,7 @@
 2. **遵守运行协议**（`templates/task_scripts/README.md`、`workflow-sentinels.md` §脚本库）：
    - `python <script>.py --task-id N --params '<JSON>'`（旧轨还会传 `--date`，用 `_common.add_common_args` 兼容）；
    - stdout **只输出一行** JSON：`{"ok": true, "data": {...}}` 或 `{"ok": false, "error": "..."}`；日志走 stderr；
-   - 只能依赖 `tasksdk` + 标准库；环境变量只有白名单（`FIN_DATA_BASE_URL`、`MYFUND_TASK_*`、`PYTHONPATH` 等，见 `app/script_subprocess.py`）；不要读 `.env`；
+   - 只能依赖 `tasksdk` + 标准库；环境变量只有白名单（见 `app/script_subprocess.py`）。其它脚本仍可继承 `FIN_DATA_BASE_URL`；`tech_snapshot` 和 `metals_snapshot` 会去掉它。不要读 `.env`；
    - 默认 60 秒超时，可被节点 `timeoutSec` 覆盖但受哨兵总预算限制；
    - `params.user_id` 会被强制改写为任务所有者（`scoped_script_params`），不要依赖调用方传入。
 3. **写元数据**（`<key>.json`）：
