@@ -280,7 +280,10 @@ async def read(path, params=None, *, ifund=False, timeout=18):
             )
         else:
             payload = await asyncio.wait_for(
-                _proxy_get(path, params or {}, timeout=timeout), timeout=timeout + 1
+                _proxy_get(
+                    path, params or {}, timeout=timeout, allow_fin_data=False
+                ),
+                timeout=timeout + 1,
             )
         if not isinstance(payload, (dict, list)) or (
             isinstance(payload, dict)
@@ -994,7 +997,7 @@ def flatten_metrics(cards):
 def stock_metrics(onepage, dossier, web):
     snap, funda = obj(onepage.get("snapshot")), obj(onepage.get("fundamental"))
     basic = obj(dossier.get("fundamentals"))
-    source = "fin-data · Onepage" if onepage else "fin-data · financials"
+    source = "open_financedb"
     period = onepage.get("report_period") or basic.get("end_date")
     if period == "unknown":
         period = None
@@ -1430,8 +1433,7 @@ async def _open_table_rows(
 ) -> tuple[list[dict], bool]:
     """读开放库一页。第二个值表示表空、历史太短或暂时读不到。
 
-    为真时调用方继续原来的 fin-data。待回补。``limit`` 不超过 1000。
-    空表不当成故障。
+    为真时调用方留空，不再读 fin-data。``limit`` 不超过 1000。空表不当成故障。
     """
     from .open_financedb import OpenFinanceDbClient, OpenFinanceDbError
 
@@ -1689,7 +1691,7 @@ async def stock_detail(asset):
         "report_period": fina_row.get("end_date"),
     }
     # 一致预期读 eps_consensus，同业读 industry_peer_valuation，港股通前十读 ggt_top10。
-    # 空表或读不到时继续原来的 fin-data。待回补。不在客户端汇总 report_rc。
+    # 空表留空，不再读 onepage 或港股档案。不在客户端汇总 report_rc。
     consensus_rows: list[dict] = []
     consensus_empty = True
     peer_row = None
@@ -1726,49 +1728,9 @@ async def stock_detail(asset):
             extra, still_empty = await _open_table_rows("ggt_top10", code=bare, limit=40)
             ggt_rows = extra
             ggt_empty = still_empty
-    legacy: dict = {}
-    if is_cn and (consensus_empty or peers_empty):
-        # 待回补。空表时页面继续用原来的 fin-data，不改成空白。
-        payload, err = await read(
-            "/api/v1/composite/onepage", {"code": asset.normalized_code}
-        )
-        if err:
-            errors.append(err)
-        legacy = obj(payload)
-    dossier = {}
-    if asset.market == "HK" and ggt_empty:
-        # 待回补。ggt_top10 空表时仍读 fin-data 的港股通前十。
-        payload, err = await read(
-            "/api/v1/composite/hk-stock-dossier", {"code": asset.normalized_code}
-        )
-        if err:
-            errors.append(err)
-        raw_dossier = obj(payload)
-        ggt = raw_dossier.get("ggt")
-        if ggt:
-            dossier = {"ggt": ggt}
-        meta = (raw_dossier.get("_meta") or {}).get("failed_fields") or []
-        if meta:
-            errors.append(
-                {
-                    "code": "partial",
-                    "source": "fin-data",
-                    "sections": list(meta)[:30],
-                    "retryable": True,
-                }
-            )
-    if consensus_empty:
-        cards = obj(legacy.get("cards"))
-        forward = cards.get("forward_pe") if isinstance(cards, dict) else None
-        if forward:
-            synthetic["cards"] = {"forward_pe": forward}
-    comparable = (
-        legacy.get("comparable")
-        if peers_empty and isinstance(legacy.get("comparable"), dict)
-        else {}
-    )
+    comparable: dict = {}
     synthetic["comparable"] = comparable
-    metrics, profitability = stock_metrics(synthetic, dossier, {})
+    metrics, profitability = stock_metrics(synthetic, {}, {})
     if consensus_rows and not consensus_empty:
         price = _as_decimal((latest_daily or {}).get("close"))
         for item in _consensus_metrics(consensus_rows, price):
@@ -2134,7 +2096,7 @@ def _open_metric(key, value, unit, *, as_of=None, source=""):
 
 
 async def gold_detail(asset):
-    """黄金详情改读已上线的表。美元指数读 usd_index_daily，空表或历史太短时仍读 fin-data。"""
+    """黄金详情只读已上线的表。美元指数读 usd_index_daily，空表或不足两天就留空。"""
     from .quotes import load_precious_quotes
 
     tips_payload, tips_error = await read(
@@ -2176,17 +2138,14 @@ async def gold_detail(asset):
         fields="as_of,change_tons,prev_as_of",
     )
     change = _latest_row(change_payload)
-    # 待回补。空表、不足两个交易日或没有 dxy 时仍读 fin-data。有 dxy 后再停掉。
     dxy_rows, dxy_short = await _open_table_rows("usd_index_daily", limit=2, min_rows=2)
     dxy_usable = [row for row in dxy_rows if row.get("dxy") not in (None, "")]
     dxy_error = None
+    dxy_source = "open_financedb:usd_index_daily"
     if len(dxy_usable) >= 2 and not dxy_short:
         dxy_row = max(dxy_usable, key=lambda row: str(row.get("trade_date") or ""))
-        dxy_source = "open_financedb:usd_index_daily"
     else:
-        dxy_payload, dxy_error = await read("/api/v1/composite/gold-snapshot", {"limit": 1})
-        dxy_row = _latest_row(dxy_payload)
-        dxy_source = "fin-data · gold snapshot"
+        dxy_row = {}
     ratio = intraday_ratio or _decimal_text(gsr.get("gsr"))
     ratio_as_of = gold.get("time") if intraday_ratio else gsr.get("trade_date")
     ratio_source = (

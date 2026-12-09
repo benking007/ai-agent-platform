@@ -1503,7 +1503,8 @@ async def _soft_get(url: str, params: dict | None = None, timeout: float = 8.0) 
             return None
         if opened is not None:
             return opened
-        # 待金融库纳入：下面继续请求原来的 fin-data 地址。
+        # 路由表没有这张表，或开放库没读到。自选和估算不再打 fin-data。
+        return None
     try:
         resp = await _client().get(url, params=params, timeout=timeout)
     except Exception as exc:  # noqa: BLE001

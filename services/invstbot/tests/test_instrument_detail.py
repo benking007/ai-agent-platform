@@ -542,10 +542,10 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["quote"]["source"], "open_financedb:rt_precious")
         fin.assert_not_awaited()
         async def fake_read(path, params=None, **kwargs):
+            if str(path).endswith("gold-snapshot"):
+                raise AssertionError(path)
             if str(path).endswith("us-trycr"):
                 return {"rows": [{"date": "2026-10-30", "y10": "1.80"}]}, None
-            if str(path).endswith("gold-snapshot"):
-                return {"rows": [{"trade_date": "2026-10-30", "dxy": "104.2"}]}, None
             if "cftc_comex_gold" in str(path):
                 return {"rows": [{"report_date": "2026-10-28", "noncomm_net": "120"}]}, None
             if "issuer_bullion_holding" in str(path):
@@ -600,7 +600,8 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         metrics = {item["key"]: item for item in result["metrics"]}
         self.assertEqual(metrics["tips"]["value"], "1.8")
         self.assertEqual(metrics["tips"]["as_of"], "2026-10-30")
-        self.assertEqual(metrics["dxy"]["value"], 104.2)
+        self.assertIsNone(metrics["dxy"]["value"])
+        self.assertFalse(metrics["dxy"]["available"])
         self.assertEqual(metrics["gold_silver"]["value"], "80")
         self.assertEqual(metrics["gold_silver"]["source"], "open_financedb:rt_precious")
         self.assertEqual(metrics["cot"]["value"], "120")
@@ -1049,20 +1050,13 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["live"])
         self.assertEqual([point["value"] for point in result["points"]], [1.1, 1.2])
 
-    async def test_peers_keep_industry_extremes_instead_of_inventing_leaders(self):
+    async def test_empty_consensus_and_ggt_stay_blank_without_fin_data(self):
         async def fake(path, params=None, **kwargs):
-            if str(path).endswith("onepage"):
-                return {
-                    "name": "贵州茅台",
-                    "comparable": {
-                        "date": "2026-11-01",
-                        "industry": {"name": "食品饮料", "level": "L1"},
-                        "items": [
-                            {"ts_code": "002582.SZ", "name": "好想你", "pe_ttm": 20}
-                        ],
-                    },
-                }, None
-            return {"item": {"name": "贵州茅台"}}, None
+            if any(name in str(path) for name in ("onepage", "dossier", "gold-snapshot")):
+                raise AssertionError(path)
+            if str(path).endswith("/basic"):
+                return {"rows": [{"name": "贵州茅台"}]}, None
+            return {"rows": []}, None
 
         from app.open_financedb import OpenFinanceDbError
 
@@ -1073,12 +1067,23 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=OpenFinanceDbError("missing_api_key"),
             ),
         ):
-            result = await api.stock_detail(api.identity("600519", "stock", "SH", ""))
-        self.assertEqual(result["peers"][0]["name"], "好想你")
-        self.assertEqual(result["peers_industry"], "食品饮料")
-        self.assertEqual(result["peers_level"], "L1")
-        self.assertEqual(result["peers_basis"], "industry_valuation_extremes")
-        self.assertEqual(result["peers_as_of"], "2026-11-01")
+            a_share = await api.stock_detail(api.identity("600519", "stock", "SH", ""))
+            hk = await api.stock_detail(api.identity("00700", "hk", "", ""))
+        self.assertEqual(a_share["peers"], [])
+        self.assertIsNone(a_share["peers_basis"])
+        self.assertNotIn("southbound_top10_net", {item["key"] for item in hk["metrics"]})
+
+    async def test_detail_read_does_not_fall_back_to_fin_data(self):
+        with patch(
+            "app.proxy._fin_data_get",
+            new=AsyncMock(side_effect=AssertionError("fin-data")),
+        ):
+            payload, error = await api.read(
+                "/api/v1/composite/onepage", {"code": "600519"}
+            )
+        self.assertIsNone(error)
+        self.assertEqual(payload.get("rows"), [])
+        self.assertTrue(payload.get("dataset_missing"))
 
     async def test_consensus_and_peers_read_open_tables_without_fin_data(self):
         from types import SimpleNamespace

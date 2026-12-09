@@ -468,8 +468,18 @@ def _upstream_error_body(status_code: int, data: object, text: str) -> dict[str,
     return _upstream_http_payload(status_code, raw_detail)
 
 
-async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict:
-    """对得上开放库的读走开放库。没有对应数据集时临时仍读 fin-data（待金融库纳入）。"""
+async def _proxy_get(
+    path: str,
+    params: dict,
+    timeout: float = _TIMEOUT,
+    *,
+    allow_fin_data: bool = True,
+) -> dict:
+    """对得上开放库的读走开放库。
+
+    ``allow_fin_data`` 为假时，路由表没有对应表就返回空，不再打 fin-data。
+    自选、产品详情和基金估算走这条。其它代理接口仍可临时回退。
+    """
     from .mybot_turn_budget import record_external_io
     from .open_cutover import try_read
     from .open_financedb import OpenFinanceDbError
@@ -488,6 +498,8 @@ async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict
     if opened is not None:
         record_external_io(source="open_financedb")
         return opened
+    if not allow_fin_data:
+        return {"rows": [], "items": [], "unavailable": True, "dataset_missing": True}
     record_external_io(source="fin_data_pending")
     return await _fin_data_get(path, params, timeout)
 

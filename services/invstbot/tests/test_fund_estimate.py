@@ -907,6 +907,21 @@ class RealtimeQuoteCacheTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         clear_realtime_quotes_cache()
 
+    async def test_index_reads_do_not_call_fin_data_when_open_table_misses(self):
+        client = FundDataClient(fin_base="http://fin.invalid")
+
+        def reject(*_args, **_kwargs):
+            raise AssertionError("fin-data")
+
+        with (
+            patch("app.open_cutover.try_read", return_value=None),
+            patch("app.fund_estimate._client", side_effect=reject),
+        ):
+            daily = await client.tushare_index_daily("000001.SH")
+            sector = await client.tushare_sw_daily(ts_code="801010.SI")
+        self.assertIsNone(daily)
+        self.assertIsNone(sector)
+
     async def test_unmatched_basket_does_not_call_fin_data_realtime(self):
         client = FundDataClient(fin_base="http://fin.test")
         soft = AsyncMock(side_effect=AssertionError("fin-data"))
