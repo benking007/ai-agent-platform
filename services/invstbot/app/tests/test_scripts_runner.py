@@ -455,6 +455,45 @@ class RunScriptTests(unittest.TestCase):
         )
 
     @patch("app.scripts_runner.subprocess.run")
+    def test_routine_script_env_drops_legacy_bases(self, mock_run):
+        mock_run.return_value = _Proc('{"ok":true,"data":{}}\n')
+        with patch.dict(
+            os.environ,
+            {
+                "FIN_DATA_BASE_URL": "http://legacy:8000",
+                "MYFUND_FIN_DATA_BASE": "http://legacy:8000",
+                "FINANCEDB_BASE_URL": "https://api.open.invstbot.com",
+            },
+        ):
+            run_script(
+                "/tmp/tech_snapshot.py",
+                {
+                    "task_id": 1,
+                    "date": "2026-09-18",
+                    "retry": 0,
+                    "env": {"FIN_DATA_BASE_URL": "http://injected"},
+                },
+            )
+            routine = mock_run.call_args.kwargs["env"]
+            run_script(
+                "/srv/data/scripts/metals_snapshot/main.py",
+                {"task_id": 1, "date": "2026-09-18", "retry": 0},
+            )
+            copied = mock_run.call_args.kwargs["env"]
+            run_script(
+                "/tmp/trend_scan.py",
+                {"task_id": 1, "date": "2026-09-18", "retry": 0},
+            )
+            other = mock_run.call_args.kwargs["env"]
+        self.assertNotIn("FIN_DATA_BASE_URL", routine)
+        self.assertNotIn("MYFUND_FIN_DATA_BASE", routine)
+        self.assertEqual(routine["FINANCEDB_BASE_URL"], "https://api.open.invstbot.com")
+        self.assertNotIn("FIN_DATA_BASE_URL", copied)
+        self.assertNotIn("MYFUND_FIN_DATA_BASE", copied)
+        self.assertEqual(other["FIN_DATA_BASE_URL"], "http://legacy:8000")
+        self.assertEqual(other["MYFUND_FIN_DATA_BASE"], "http://legacy:8000")
+
+    @patch("app.scripts_runner.subprocess.run")
     def test_extra_env_cannot_override_pythonpath(self, mock_run):
         mock_run.return_value = _Proc('{"ok":true,"data":{}}\n')
         run_script(

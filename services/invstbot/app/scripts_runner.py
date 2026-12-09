@@ -806,7 +806,7 @@ def run_script(script_path, args) -> dict:
     from .service_role import require_execution
     require_execution()
     argv, timeout_sec, retry, extra_env = _script_argv(script_path, args)
-    env = script_subprocess_env(extra_env)
+    env = script_subprocess_env(extra_env, script_path=script_path)
 
     attempts = 1 + max(0, int(retry))
     last_error = "脚本失败"

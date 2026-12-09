@@ -1,4 +1,4 @@
-"""Opt-in live fin-data / real runner acceptance on the isolated local test DB.
+"""Opt-in live open-finance / real runner acceptance on the isolated local test DB.
 
 Run MYFUND_METALS_LIVE=1 ./run_tests.sh tests/test_metals_live_runtime.py.
 Only report generation, billing and external transport are replaced; outbox is real.
@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from tests.test_workflow_lowering import definition
 
 
-@unittest.skipUnless(os.getenv("MYFUND_METALS_LIVE") == "1", "opt-in live fin-data")
+@unittest.skipUnless(os.getenv("MYFUND_METALS_LIVE") == "1", "opt-in live open finance")
 class MetalsLiveRuntimeTests(unittest.TestCase):
     def test_live_miss_and_hit_with_real_outbox_and_cleanup(self):
         self.assertEqual(config.DB_ENGINE, "mysql")
@@ -44,8 +44,6 @@ class MetalsLiveRuntimeTests(unittest.TestCase):
                     os.environ,
                     {
                         "MYFUND_TASKS_ROOT": tmp,
-                        "MYFUND_FIN_DATA_BASE": "http://127.0.0.1:8000",
-                        "FIN_DATA_BASE_URL": "http://127.0.0.1:8000",
                     },
                 )
             )

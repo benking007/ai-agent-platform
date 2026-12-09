@@ -6,9 +6,10 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-import httpx
+from app.open_financedb import OpenFinanceDbError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -181,17 +182,20 @@ class HoursTests(unittest.TestCase):
             ("2026-09-27T12:00:00", False),
         ]:
             self.assertEqual(self.at(stamp, "GLOBAL"), allowed, stamp)
-        self.http.assert_not_called()
+        self.client.get_rows.assert_not_called()
+
+    def calendar(self, rows):
+        self.client.get_rows.side_effect = None
+        self.client.get_rows.return_value = SimpleNamespace(rows=rows)
 
     def setUp(self):
         watch_hours._calendar_cache.clear()
         self.addCleanup(watch_hours._calendar_cache.clear)
-        p = patch("app.watch_hours.httpx.get")
-        self.http = p.start()
-        self.addCleanup(p.stop)
-        self.http.return_value.json.return_value = {
-            "items": [{"cal_date": "20260915", "is_open": 1}]
-        }
+        patched = patch("app.watch_hours.OpenFinanceDbClient")
+        self.client_cls = patched.start()
+        self.addCleanup(patched.stop)
+        self.client = self.client_cls.return_value
+        self.calendar([{"cal_date": "20260915", "is_open": 1}])
 
     def at(self, stamp, market="A"):
         return watch_session(
@@ -229,51 +233,50 @@ class HoursTests(unittest.TestCase):
         }.items():
             for hour in hours:
                 self.assertFalse(self.at(f"2026-09-15T{hour}:00", market))
-        self.assertEqual(self.http.call_count, 2)
-        self.assertIn("/hk/trade-cal", self.http.call_args.args[0])
+        self.assertEqual(
+            [call.args[0] for call in self.client.get_rows.call_args_list],
+            ["trade_cal", "hk_tradecal"],
+        )
 
     def test_closed_calendar_even_on_weekday(self):
-        self.http.return_value.json.return_value = {"items": [{"is_open": "0"}]}
+        self.calendar([{"cal_date": "20260915", "is_open": "0"}])
         self.assertFalse(self.at("2026-09-15T10:00:00"))
 
     def test_us_overnight_uses_opening_date(self):
-        self.http.return_value.json.return_value = {"items": [{"is_open": 1}]}
+        self.calendar([{"cal_date": "20260918", "is_open": 1}])
         for stamp in [
             "2026-09-18T21:30:00",
             "2026-09-19T00:00:00",
             "2026-09-19T04:00:00",
         ]:
             self.assertTrue(self.at(stamp, "US"))
-        self.assertEqual(self.http.call_count, 1)
-        self.assertEqual(
-            self.http.call_args.kwargs["params"],
-            {"start_date": "20260918", "end_date": "20260918"},
-        )
-        self.assertIn("/us/trade-cal", self.http.call_args.args[0])
+        self.assertEqual(self.client.get_rows.call_count, 1)
+        self.assertEqual(self.client.get_rows.call_args.args[0], "us_tradecal")
+        self.assertEqual(self.client.get_rows.call_args.kwargs["start"], "20260918")
+        self.assertEqual(self.client.get_rows.call_args.kwargs["end"], "20260918")
         self.assertFalse(self.at("2026-09-19T04:00:01", "US"))
 
     def test_calendar_failure_weekday_fallback_and_retry(self):
-        self.http.side_effect = httpx.ConnectError("offline")
+        self.client.get_rows.side_effect = OpenFinanceDbError("offline")
         with patch("app.watch_hours.time.monotonic", return_value=100):
             self.assertTrue(self.at("2026-09-15T10:00:00"))
             self.assertTrue(self.at("2026-09-15T10:01:00"))
-        self.assertEqual(self.http.call_count, 1)
+        self.assertEqual(self.client.get_rows.call_count, 1)
         with patch("app.watch_hours.time.monotonic", return_value=161):
             self.assertTrue(self.at("2026-09-15T10:02:00"))
-        self.assertEqual(self.http.call_count, 2)
+        self.assertEqual(self.client.get_rows.call_count, 2)
         self.assertFalse(self.at("2026-09-19T10:00:00"))
         self.assertTrue(self.at("2026-09-19T02:00:00", "US"))
         self.assertFalse(self.at("2026-09-21T02:00:00", "US"))
 
     def test_malformed_calendar_falls_back_and_old_dates_expire(self):
-        for payload in [
-            {},
-            {"items": []},
-            {"items": [{"is_open": "bad"}]},
-            {"items": None},
+        for rows in [
+            [],
+            [{"is_open": "bad"}],
+            None,
         ]:
             watch_hours._calendar_cache.clear()
-            self.http.return_value.json.return_value = payload
+            self.calendar(rows or [])
             self.assertTrue(self.at("2026-09-15T10:00:00"))
         day = datetime(2026, 9, 18, tzinfo=SHANGHAI).date()
         is_trading_day("A", day, today=day)
@@ -358,12 +361,10 @@ class HoursTests(unittest.TestCase):
         ):
             with self.subTest(stamp=stamp, opened=opened, failure=failure):
                 watch_hours._calendar_cache.clear()
-                self.http.side_effect = (
-                    httpx.ConnectError("offline") if failure else None
-                )
-                self.http.return_value.json.return_value = {
-                    "items": [{"is_open": opened}]
-                }
+                if failure:
+                    self.client.get_rows.side_effect = OpenFinanceDbError("offline")
+                else:
+                    self.calendar([{"cal_date": "20260915", "is_open": opened}])
                 with (
                     patch("app.watch_hours.datetime") as clock,
                     patch(

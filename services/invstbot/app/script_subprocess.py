@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 from collections.abc import Mapping
+from pathlib import Path
 
 from . import config
 
@@ -59,6 +60,26 @@ INHERITED_SCRIPT_ENV = frozenset(
     }
 )
 
+# trend_scan、stock_meta、redk_guard 和 tasksdk.FinDataClient 仍读取这两项。
+# 例行脚本 tech_snapshot / metals_snapshot 不读，启动时从环境里去掉。
+_LEGACY_BASE_ENV = frozenset({"MYFUND_FIN_DATA_BASE", "FIN_DATA_BASE_URL"})
+_ROUTINE_SCRIPTS = frozenset({"tech_snapshot", "metals_snapshot"})
+
+
+def is_routine_script(script_path: str | None) -> bool:
+    path = Path(str(script_path or ""))
+    if path.stem in _ROUTINE_SCRIPTS:
+        return True
+    return path.name == "main.py" and path.parent.name in _ROUTINE_SCRIPTS
+
+
+def without_legacy_bases(env: dict[str, str], script_path: str | None) -> dict[str, str]:
+    if not is_routine_script(script_path):
+        return env
+    for key in _LEGACY_BASE_ENV:
+        env.pop(key, None)
+    return env
+
 
 def sanitize_script_env(extra_env: Mapping[str, object]) -> dict[str, str]:
     """丢掉会改写解释器/加载路径的键，其余透传给脚本子进程。"""
@@ -80,10 +101,16 @@ def script_base_env(source: Mapping[str, str]) -> dict[str, str]:
 
 def script_subprocess_env(
     extra_env: Mapping[str, object] | None = None,
+    script_path: str | None = None,
 ) -> dict[str, str]:
     """任务脚本子进程的完整环境：白名单继承 + 显式注入 + 固定 PYTHONPATH。"""
+    extra = sanitize_script_env(extra_env or {})
+    if is_routine_script(script_path):
+        for key in _LEGACY_BASE_ENV:
+            extra.pop(key, None)
     env = script_base_env(os.environ)
-    env.update(sanitize_script_env(extra_env or {}))
+    env.update(extra)
+    without_legacy_bases(env, script_path)
     service = str(config.SERVICE_DIR)
     app_dir = str(config.SERVICE_DIR / "app")
     # 固定服务 PYTHONPATH，禁止 task.json env 覆盖。
@@ -115,7 +142,8 @@ def spawn_task_script(
     子进程放在独立进程组里，超时时整组 SIGKILL，避免 ``communicate()`` 因后代
     进程仍持有管道而卡住。
     """
-    env = script_subprocess_env(extra_env)
+    script = next((part for part in argv if str(part).endswith(".py")), None)
+    env = script_subprocess_env(extra_env, script_path=script)
     with subprocess.Popen(
         argv,
         stdout=subprocess.PIPE,
