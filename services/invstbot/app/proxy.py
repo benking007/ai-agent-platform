@@ -567,7 +567,7 @@ async def quote_batch(
         load_watchlist_open_quotes,
     )
 
-    realtime, us, precious, indexes, pending = classify_watchlist_symbols(parts)
+    realtime, us, precious, indexes, _pending = classify_watchlist_symbols(parts)
     rows: list = []
     items: list = []
     try:
@@ -590,24 +590,16 @@ async def quote_batch(
     if indexes:
         index_quotes = await asyncio.to_thread(load_global_index_quotes, indexes)
         items.extend(index_quotes.values())
-    pending_payload = None
-    if pending:
-        # 外汇已跳过。美股和港美指数不再打 fin-data 实时报价。其余对不上的标的暂时仍读 fin-data。
-        pending_payload = await _fin_data_get(
-            "/api/v1/realtime/quotes",
-            {"symbols": ",".join(pending)},
-        )
-    if isinstance(pending_payload, dict) and isinstance(pending_payload.get("items"), list):
-        items.extend(pending_payload["items"])
+    # 对不上开放实时表的代码留空，不再打 fin-data /api/v1/realtime/quotes。
     open_hit = bool(rows) or any(
         str(item.get("quote_source") or "").startswith("open_financedb") for item in items
     )
     return {
         "rows": rows,
         "items": items,
-        "pending_finance_db": pending,
+        "pending_finance_db": [],
         "source": "open:realtime" if open_hit else "fin-data",
-        "fin_data": pending_payload,
+        "fin_data": None,
     }
 
 

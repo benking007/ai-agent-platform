@@ -1324,6 +1324,37 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["points"][-1]["close"], 12)
         self.assertEqual(result["points"][-1]["open"], 11.5)
 
+    async def test_cb_quote_reads_rt_cb_k_and_sector_stays_blank(self):
+        calls = []
+
+        def fake_rt(self, dataset_id, codes):
+            calls.append((dataset_id, list(codes)))
+            return {
+                "rows": [
+                    {
+                        "ts_code": "113001.SH",
+                        "close": "120.5",
+                        "pre_close": "118",
+                        "stale": False,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        with (
+            patch.dict("os.environ", {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch.object(api, "_proxy_get", new=AsyncMock(side_effect=AssertionError("fin-data"))),
+        ):
+            quoted = await api.instrument_quote(api.identity("113001", "stock", "SH", ""))
+            blank = await api.instrument_quote(api.identity("880001", "stock", "SH", ""))
+        self.assertEqual(calls, [("rt_cb_k", ["113001.SH"])])
+        self.assertEqual(quoted["quote"]["price"], 120.5)
+        self.assertEqual(quoted["quote"]["source"], "open_financedb:rt_cb_k")
+        self.assertFalse(blank["quote"]["available"])
+        self.assertEqual(api._equity_quote_request("sh900901"), ("", {}))
+        self.assertEqual(api._equity_quote_request("sz131810"), ("", {}))
+
     async def test_precious_quote_reads_rt_precious_without_fin_data(self):
         calls = []
 

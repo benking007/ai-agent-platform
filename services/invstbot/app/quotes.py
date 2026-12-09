@@ -7,6 +7,9 @@ A 股实时仍读 ``rt_k``。港股实时读 ``rt_hk_k``，场内 ETF 实时读 
 贵金属 ``XAUUSD``、``XAGUSD``、``GC``、``AU9999``、``AUTD`` 读 ``rt_precious``。
 港美指数盘中读 ``rt_global_idx``，日线仍读 ``index_global``。
 自选不读外汇，六个字母的代码也不再拿去拉行情。
+对不上 rt_k、rt_etf_k、rt_hk_k、rt_idx_k、rt_sw_k、rt_cb_k、rt_precious、
+rt_us_k、rt_global_idx 的代码留空，不再打 fin-data 实时报价。
+B 股、国债逆回购、通达信和同花顺板块实时本来就没有，也留空。
 小数沿用上游字符串，计算用 Decimal，不在这里转成 float。
 """
 from __future__ import annotations
@@ -31,7 +34,6 @@ from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .db import get_conn
 from .open_cutover import _realtime_target, bse_old_ts_code, no_realtime_symbol
 from .open_financedb import OpenFinanceDbClient, OpenFinanceDbError
-from .proxy import _proxy_get
 
 logger = logging.getLogger(__name__)
 
@@ -373,9 +375,10 @@ def load_index_global_quote(symbol: str) -> dict | None:
 def classify_watchlist_symbols(
     symbols: list[str],
 ) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
-    """开放实时、美股、贵金属、港美指数、其余仍读 fin-data 的代码。
+    """开放实时、美股、贵金属、港美指数，以及对不上这些表、留空的代码。
 
-    外汇不在其中。RUT、VIX 等没有行情的指数也不送去 fin-data。
+    外汇不在其中。对不上开放实时表的代码放在最后一组，调用方留空，
+    不再打 fin-data ``/api/v1/realtime/quotes``。B 股、逆回购和板块指数也留空。
     """
     realtime: list[str] = []
     us: list[str] = []
@@ -718,22 +721,6 @@ def load_us_daily_quotes(symbols: list[str]) -> dict[str, dict]:
     return out
 
 
-def _index_quotes(payload: Any) -> dict[str, dict]:
-    raw = None
-    if isinstance(payload, dict):
-        raw = payload.get("rows") if isinstance(payload.get("rows"), list) else payload.get("items")
-    if not isinstance(raw, list):
-        return {}
-    out: dict[str, dict] = {}
-    for row in raw:
-        if not isinstance(row, dict):
-            continue
-        key = str(row.get("symbol") or row.get("ts_code") or "").strip().lower()
-        if key:
-            out[key] = row
-    return out
-
-
 def upsert_quote_row(conn, row: dict) -> None:
     conn.execute(
         """
@@ -896,7 +883,7 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
                 partial = bool(opened.get("partial") or opened.get("failed_batches"))
                 qmap.update(opened.get("items_by_symbol") or {})
             if other:
-                realtime, us, precious, indexes, pending = classify_watchlist_symbols(other)
+                realtime, us, precious, indexes, _pending = classify_watchlist_symbols(other)
                 if realtime:
                     _rows, mapped = await asyncio.to_thread(
                         load_watchlist_open_quotes, realtime
@@ -909,12 +896,7 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
                     qmap.update(mapped)
                 if indexes:
                     qmap.update(await asyncio.to_thread(load_global_index_quotes, indexes))
-                if pending:
-                    # 对不上开放表的标的仍读 fin-data。美股和港美指数不再走这里。
-                    payload = await _proxy_get(
-                        "/api/v1/realtime/quotes", {"symbols": ",".join(pending)}
-                    )
-                    qmap.update(_index_quotes(payload))
+                # 对不上开放实时表的代码留空，不再打 fin-data /api/v1/realtime/quotes。
             _QUOTE_PARTIAL.set(partial)
             _remember_quotes(qmap)
             _QUOTE_DEGRADED.set(False)

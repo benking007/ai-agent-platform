@@ -907,53 +907,63 @@ class RealtimeQuoteCacheTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         clear_realtime_quotes_cache()
 
+    async def test_unmatched_basket_does_not_call_fin_data_realtime(self):
+        client = FundDataClient(fin_base="http://fin.test")
+        soft = AsyncMock(side_effect=AssertionError("fin-data"))
+        with patch("app.fund_estimate._soft_get", new=soft):
+            got = await client.realtime_quotes(["sh880001", "sh900901", "sz131810", "a"])
+        self.assertEqual(got, {})
+        soft.assert_not_awaited()
+
     async def test_realtime_quotes_cache_uses_sorted_deduplicated_key(self):
         calls = []
 
-        async def fake_get(url, params=None, timeout=8.0):
-            calls.append(params["symbols"])
-            return {"items": [{"symbol": "a", "last": 1.0}]}
+        def fake_load(symbols):
+            calls.append(list(symbols))
+            return [], {"sh600519": {"symbol": "sh600519", "last": "10"}}
 
         client = FundDataClient(fin_base="http://fin.test")
-        with patch("app.fund_estimate._soft_get", new=AsyncMock(side_effect=fake_get)):
-            first = await client.realtime_quotes(["b", "a", "a"])
-            second = await client.realtime_quotes(["a", "b"])
+        with (
+            patch("app.quotes.load_watchlist_open_quotes", new=fake_load),
+            patch("app.fund_estimate._soft_get", new=AsyncMock(side_effect=AssertionError("fin-data"))),
+        ):
+            first = await client.realtime_quotes(["sh600519", "sh600519"])
+            second = await client.realtime_quotes(["sh600519"])
 
-        self.assertEqual(calls, ["a,b"])
-        self.assertEqual(first, second)
-        first["a"]["last"] = 99.0
-        self.assertEqual(second["a"]["last"], 1.0)
+        self.assertEqual(calls, [["sh600519"]])
+        self.assertEqual(first["sh600519"]["last"], "10")
+        self.assertEqual(second["sh600519"]["last"], "10")
+        first["sh600519"]["last"] = "99"
+        self.assertEqual(second["sh600519"]["last"], "10")
 
-    async def test_realtime_quotes_retries_then_keeps_last_good_cache(self):
+    async def test_realtime_quotes_open_failure_keeps_last_good_cache(self):
         from app import fund_estimate as fe
 
         calls = []
 
-        async def fake_get(url, params=None, timeout=8.0):
-            calls.append(params["symbols"])
-            if len(calls) == 1:
-                return {"items": [{"symbol": "a", "last": 1.0}]}
-            return None
+        def fake_load(symbols):
+            calls.append(list(symbols))
+            if len(calls) > 1:
+                raise RuntimeError("open down")
+            return [], {"sh600519": {"symbol": "sh600519", "last": "10"}}
 
         client = FundDataClient(fin_base="http://fin.test")
         with (
-            patch("app.fund_estimate._soft_get", new=AsyncMock(side_effect=fake_get)),
-            patch("app.fund_estimate.asyncio.sleep", new=AsyncMock()) as sleep,
+            patch("app.quotes.load_watchlist_open_quotes", new=fake_load),
+            patch("app.fund_estimate._soft_get", new=AsyncMock(side_effect=AssertionError("fin-data"))),
             self.assertLogs("app.fund_estimate", level="WARNING") as logs,
         ):
-            first = await client.realtime_quotes(["a"])
-            stamp, stored = fe._REALTIME_QUOTES_CACHE[("a",)]
-            fe._REALTIME_QUOTES_CACHE[("a",)] = (
+            first = await client.realtime_quotes(["sh600519"])
+            stamp, stored = fe._REALTIME_QUOTES_CACHE[("sh600519",)]
+            fe._REALTIME_QUOTES_CACHE[("sh600519",)] = (
                 stamp - fe.REALTIME_QUOTES_TTL_SECONDS - 1,
                 stored,
             )
-            second = await client.realtime_quotes(["a"])
+            second = await client.realtime_quotes(["sh600519"])
 
-        self.assertEqual(first["a"]["last"], 1.0)
-        self.assertEqual(second["a"]["last"], 1.0)
-        self.assertEqual(calls, ["a", "a", "a"])
-        sleep.assert_awaited()
-        self.assertEqual(fe._REALTIME_QUOTES_CACHE[("a",)][1]["a"]["last"], 1.0)
+        self.assertEqual(first["sh600519"]["last"], "10")
+        self.assertEqual(second["sh600519"]["last"], "10")
+        self.assertEqual(len(calls), 2)
         self.assertTrue(any("degraded to last good cache" in line for line in logs.output))
 
     async def test_realtime_quotes_successful_empty_clears_stale_cache(self):
@@ -961,27 +971,28 @@ class RealtimeQuoteCacheTests(unittest.IsolatedAsyncioTestCase):
 
         calls = []
 
-        async def fake_get(url, params=None, timeout=8.0):
-            calls.append(params["symbols"])
-            if len(calls) == 1:
-                return {"items": [{"symbol": "a", "last": 1.0}]}
+        def fake_load(symbols):
+            calls.append(list(symbols))
             if len(calls) == 2:
-                return {"items": []}
-            return {"items": [{"symbol": "a", "last": 4.0}]}
+                return [], {}
+            return [], {"sh600519": {"symbol": "sh600519", "last": "4" if len(calls) > 1 else "10"}}
 
         client = FundDataClient(fin_base="http://fin.test")
-        with patch("app.fund_estimate._soft_get", new=AsyncMock(side_effect=fake_get)):
-            await client.realtime_quotes(["a"])
-            stamp, stored = fe._REALTIME_QUOTES_CACHE[("a",)]
-            fe._REALTIME_QUOTES_CACHE[("a",)] = (
+        with (
+            patch("app.quotes.load_watchlist_open_quotes", new=fake_load),
+            patch("app.fund_estimate._soft_get", new=AsyncMock(side_effect=AssertionError("fin-data"))),
+        ):
+            await client.realtime_quotes(["sh600519"])
+            stamp, stored = fe._REALTIME_QUOTES_CACHE[("sh600519",)]
+            fe._REALTIME_QUOTES_CACHE[("sh600519",)] = (
                 stamp - fe.REALTIME_QUOTES_TTL_SECONDS - 1,
                 stored,
             )
-            empty = await client.realtime_quotes(["a"])
+            empty = await client.realtime_quotes(["sh600519"])
             self.assertEqual(empty, {})
-            self.assertNotIn(("a",), fe._REALTIME_QUOTES_CACHE)
-            again = await client.realtime_quotes(["a"])
-        self.assertEqual(again["a"]["last"], 4.0)
+            self.assertNotIn(("sh600519",), fe._REALTIME_QUOTES_CACHE)
+            again = await client.realtime_quotes(["sh600519"])
+        self.assertEqual(again["sh600519"]["last"], "4")
         self.assertEqual(len(calls), 3)
 
 

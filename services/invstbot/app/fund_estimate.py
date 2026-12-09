@@ -1751,7 +1751,7 @@ class FundDataClient:
             load_watchlist_open_quotes,
         )
 
-        realtime, us, precious, indexes, pending = classify_watchlist_symbols(parts)
+        realtime, us, precious, indexes, _pending = classify_watchlist_symbols(parts)
         try:
             opened: dict[str, dict] = {}
             if realtime:
@@ -1773,44 +1773,8 @@ class FundDataClient:
                     out[symbol] = row
         except Exception as exc:  # noqa: BLE001
             logger.info("fund estimate open quotes skip: %s", exc)
-        leftovers = [
-            symbol
-            for symbol in pending
-            if symbol.strip().lower() not in out and symbol not in out
-        ]
-        # 名单外、对不上开放表的代码仍读 fin-data。美股和港美指数不再走这条。
-        chunk_size = 12
-        for i in range(0, len(leftovers), chunk_size):
-            chunk = leftovers[i : i + chunk_size]
-            data = None
-            for attempt in range(1, REALTIME_QUOTES_ATTEMPTS + 1):
-                data = await _soft_get(
-                    f"{self.fin_base}/api/v1/realtime/quotes",
-                    {"symbols": ",".join(chunk)},
-                    timeout=12.0,
-                )
-                if data is not None:
-                    break
-                if attempt < REALTIME_QUOTES_ATTEMPTS:
-                    logger.warning(
-                        "realtime quotes timeout/transient failure, retry %s/%s symbols=%s",
-                        attempt,
-                        REALTIME_QUOTES_ATTEMPTS,
-                        ",".join(chunk),
-                    )
-                    await asyncio.sleep(REALTIME_QUOTES_RETRY_BACKOFF_SECONDS)
-            if data is None:
-                failed = True
-                logger.warning(
-                    "realtime quotes chunk failed after %s attempts symbols=%s",
-                    REALTIME_QUOTES_ATTEMPTS,
-                    ",".join(chunk),
-                )
-                continue
-            for row in _items(data):
-                key = str(row.get("symbol") or "").strip()
-                if key:
-                    out[key] = row
+            failed = True
+        # 对不上开放实时表的代码留空，不再打 fin-data /api/v1/realtime/quotes。
         if failed:
             previous = cached[1] if cached and cached[1] else {}
             merged = dict(previous)

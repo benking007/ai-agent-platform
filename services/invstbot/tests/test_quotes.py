@@ -131,7 +131,7 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
-            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
         ):
             hi, lo = await fetch_52w("588200", "fund")
         self.assertEqual(seen[0][0], "fund_daily")
@@ -152,7 +152,7 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.quotes._fetch_open_daily", new=fake_daily),
-            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
         ):
             hi, lo = await fetch_52w("600519", "stock")
         self.assertEqual((hi, lo), ("2.5", "1.2"))
@@ -168,7 +168,7 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
-            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
         ):
             hi, lo = await fetch_52w("00700", "hk")
         self.assertEqual(seen, [("hk_daily", "00700.HK")])
@@ -190,7 +190,7 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
-            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
         ):
             hi, lo = await fetch_52w("AAPL", "us")
         self.assertEqual(seen, [("us_daily", "AAPL", 250)])
@@ -495,7 +495,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=Mock(side_effect=AssertionError("daily"))),
-            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
         ):
             got = await fetch_realtime_map(["hk00700", "sh588200"])
         self.assertEqual(got["hk00700"]["last"], "320.50")
@@ -577,7 +577,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
             patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
-            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
         ):
             got = await fetch_realtime_map(["usAAPL", "whUSDCNY", "EURUSD", "USDCNY"])
         self.assertIn(("rt", "rt_us_k", ["AAPL"]), seen)
@@ -686,7 +686,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
             patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
-            patch("app.quotes._proxy_get", new=AsyncMock(return_value={"items": []})) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock(return_value={"items": []})) as proxied,
         ):
             await fetch_realtime_map(["usNDX", "usSPX", "usDJI", "usAAPL", "usRUT"])
             hi, lo = await fetch_52w("usNDX", "us")
@@ -771,6 +771,21 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("sh900901", mapped)
         self.assertTrue(all(call[3] is None or call[3] <= 1000 for call in calls if call[0] == "rows"))
         self.assertIsNone(_BSE_MAP)
+
+    async def test_unmatched_realtime_symbols_stay_empty(self):
+        from app.proxy import quote_batch
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=Mock(side_effect=AssertionError("rt"))),
+            patch("app.proxy._fin_data_get", new=AsyncMock(side_effect=AssertionError("fin-data"))),
+        ):
+            got = await fetch_realtime_map(["sh880001", "sh900901", "sz131810"])
+            payload = await quote_batch(symbols="sh880001,sh900901,sz131810")
+        self.assertEqual(got, {})
+        self.assertEqual(payload["items"], [])
+        self.assertEqual(payload["pending_finance_db"], [])
+        self.assertIsNone(payload["fin_data"])
 
     async def test_fund_estimate_hsi_ndx_spx_skip_fin_data(self):
         from types import SimpleNamespace
@@ -930,7 +945,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
-            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
         ):
             got = load_us_quotes(["usAAPL", "usMSFT"])
         self.assertEqual(got["usaapl"]["quote_source"], "open_financedb:rt_us_k")
@@ -984,7 +999,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=Mock(side_effect=AssertionError("daily"))),
-            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
         ):
             got = await fetch_realtime_map(
                 ["XAUUSD", "xagusd", "GC", "AU9999", "whUSDCNY", "EURUSD"]
@@ -1031,7 +1046,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=Mock(side_effect=AssertionError("daily"))),
-            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
         ):
             got = await fetch_realtime_map(["XAUUSD", "XAGUSD", "GC", "AU9999"])
         self.assertEqual(got, {})
@@ -1047,7 +1062,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
             patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
             patch("app.quotes.OpenFinanceDbClient.get_rows", new=Mock(side_effect=AssertionError("daily"))),
-            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+            patch("app.proxy._proxy_get", new=AsyncMock()) as proxied,
         ):
             got = await fetch_realtime_map(["XAUUSD"])
         self.assertEqual(got, {})

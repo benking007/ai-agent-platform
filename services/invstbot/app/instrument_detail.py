@@ -440,10 +440,8 @@ def _equity_quote_request(symbol: str) -> tuple[str, dict]:
     }
     if target and target[0] in paths:
         return paths[target[0]], {"symbols": target[1]}
-    if not text:
-        return "/api/v1/realtime/quotes", {"symbols": text}
-    # 对不上已开放表的标的暂时仍读 fin-data。美股和港美指数不走这里。
-    return "/api/v1/realtime/quotes", {"symbols": text}
+    # 对不上开放实时表的代码留空。B 股、逆回购和板块指数也不打 fin-data 实时报价。
+    return "", {}
 
 
 def _decimal_text(value: Any) -> str | None:
@@ -647,14 +645,18 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
         from .quotes import load_watchlist_open_quotes
 
         sw = _realtime_target(symbol or "")
-        if sw and sw[0] == "rt_sw_k":
+        if sw and sw[0] in {"rt_sw_k", "rt_cb_k"}:
             # 申万先读 rt_sw_k。404 或没有快照时 load 会退 sw_daily，不退 fin-data。
-            # rt_idx_k 同样：404 退日线，不另做用户授权。
+            # 可转债读 rt_cb_k，没有快照就留空。rt_idx_k 同样：404 退日线。
             _raw, mapped = load_watchlist_open_quotes([symbol])
             row = mapped.get((symbol or "").strip().lower(), {})
             return {
                 "instrument": subject(asset),
-                "quote": quote_row(row, asset, row.get("quote_source") or "open_financedb:rt_sw_k"),
+                "quote": quote_row(
+                    row,
+                    asset,
+                    row.get("quote_source") or f"open_financedb:{sw[0]}",
+                ),
                 "errors": [],
             }
         from .quotes import (
