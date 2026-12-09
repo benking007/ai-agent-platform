@@ -59,11 +59,13 @@ function Chart({ history, pending, error, range, setRange, retry, nav, quote, ma
   const active = bars[activeIndex];
   const failure = error || (history && !history.available && history.errors?.length ? { message: L('这只标的的日线暂时取不到。可以稍后重试，或切换周期。', 'Daily prices are temporarily unavailable for this listing. Retry shortly, or try another range.') } : null);
   const gapNote = segments.length > 1 ? L(' 中间有缺失，断开处不是下跌。', ' A break in the line is missing data, not a drop.') : '';
+  const adjustedZh = history?.basis === 'qfq' ? '前复权' : history?.basis === 'adjusted' ? '复权' : '未复权';
+  const adjustedEn = history?.basis === 'qfq' ? 'forward-adjusted' : history?.basis === 'adjusted' ? 'adjusted' : 'unadjusted';
   const caption = (history?.basis === 'unit_nav'
     ? L('日线 · 单位净值，非含分红再投资收益', 'Daily · unit NAV, not dividend-reinvested total return')
     : candle
-      ? L(`日K · ${history?.basis === 'adjusted' ? '复权' : '未复权'}。交易时段最后一根用实时行情的开高低收更新；分钟K线源已停用。`, `Daily candles, ${history?.basis === 'adjusted' ? 'adjusted' : 'unadjusted'}. The session bar uses the live quote OHLC; minute candles are not available.`)
-      : `${L('日线', 'Daily')} · ${history?.basis === 'adjusted' ? L('复权收盘价', 'Adjusted close') : L('未复权价格', 'Unadjusted price')}`) + gapNote;
+      ? L(`日K · ${adjustedZh}。交易时段最后一根用实时行情的开高低收更新；分钟K线源已停用。`, `Daily candles, ${adjustedEn}. The session bar uses the live quote OHLC; minute candles are not available.`)
+      : `${L('日线', 'Daily')} · ${history?.basis === 'qfq' ? L('前复权收盘价', 'Forward-adjusted close') : history?.basis === 'adjusted' ? L('复权收盘价', 'Adjusted close') : L('未复权价格', 'Unadjusted price')}`) + gapNote;
   function move(event) {
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - bounds.left) / bounds.width * width;

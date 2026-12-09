@@ -180,9 +180,29 @@ export function sessionDate(stamp, market) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
 }
 
+function normalizePointDate(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  if (/^\d{8}$/.test(text)) return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`;
+  if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10);
+  return text;
+}
+
+function sortSeriesPoints(points) {
+  const byDate = new Map();
+  for (const point of Array.isArray(points) ? points : []) {
+    const day = normalizePointDate(point?.date);
+    if (!day) continue;
+    byDate.set(day, { ...point, date: day });
+  }
+  return Array.from(byDate.entries())
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, point]) => point);
+}
+
 export function applyLiveCandle(points, quote, market) {
   const price = finiteNumber(quote?.price);
-  const rows = Array.isArray(points) ? points.map((point) => ({ ...point })) : [];
+  const rows = sortSeriesPoints(points);
   if (!quote?.available || price == null || price <= 0) return rows;
   const day = sessionDate(quote.as_of, market);
   if (!day) return rows;
@@ -201,7 +221,7 @@ export function applyLiveCandle(points, quote, market) {
 }
 
 export function chartBars(points) {
-  return (points || []).flatMap((point) => {
+  return sortSeriesPoints(points).flatMap((point) => {
     const close = finiteNumber(point?.close ?? point?.value);
     if (close == null || close <= 0) return [];
     const open = finiteNumber(point?.open) > 0 ? finiteNumber(point.open) : close;

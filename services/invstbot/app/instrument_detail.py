@@ -163,12 +163,20 @@ def candle_series(points):
 
 def merge_live_candle(points, quote, market, start):
     """Fold the realtime OHLC into the session bar. Daily mirrors omit the open session."""
+    by_day = {}
+    for point in points or []:
+        if not isinstance(point, dict):
+            continue
+        point_day = iso_date(point.get("date"))
+        if point_day:
+            by_day[point_day] = {**point, "date": point_day}
+    ordered = [by_day[key] for key in sorted(by_day)]
     last = positive((quote or {}).get("price"))
     if not quote or not quote.get("available") or last is None:
-        return points, None
+        return ordered, None
     day = session_day(quote.get("as_of"), market)
     if not day or day < start:
-        return points, None
+        return ordered, None
     open_ = positive(quote.get("open")) or last
     high = positive(quote.get("high")) or max(open_, last)
     low = positive(quote.get("low")) or min(open_, last)
@@ -183,11 +191,11 @@ def merge_live_candle(points, quote, market, start):
         "close": last,
         "live": True,
     }
-    if not points or day > points[-1]["date"]:
-        return [*points, candle], quote.get("as_of")
-    if points[-1]["date"] != day:
-        return points, None
-    previous = points[-1]
+    if not ordered or day > ordered[-1]["date"]:
+        return [*ordered, candle], quote.get("as_of")
+    if ordered[-1]["date"] != day:
+        return ordered, None
+    previous = ordered[-1]
     previous_open = positive(previous.get("open")) or open_
     previous_high = positive(previous.get("high")) or last
     previous_low = positive(previous.get("low")) or last
@@ -200,7 +208,7 @@ def merge_live_candle(points, quote, market, start):
         "low": min(previous_low, low, last),
         "live": True,
     }
-    return [*points[:-1], merged], quote.get("as_of")
+    return [*ordered[:-1], merged], quote.get("as_of")
 
 
 def identity(
@@ -490,11 +498,10 @@ def _scale_text(value: str | None, factor: Decimal, latest: Decimal) -> str | No
 
 
 def _series_points(payload, value_keys=("close", "price", "value")):
-    points = []
-    seen = set()
-    for row in reversed(rows(payload)):
+    points = {}
+    for row in rows(payload):
         day = iso_date(first(row, "trade_date", "date", "nav_date", "as_of"))
-        if not day or day in seen:
+        if not day:
             continue
         value = None
         for key in value_keys:
@@ -503,18 +510,14 @@ def _series_points(payload, value_keys=("close", "price", "value")):
                 break
         if value is None or Decimal(value) <= 0:
             continue
-        seen.add(day)
-        points.append(
-            {
-                "date": day,
-                "value": value,
-                "open": _decimal_text(row.get("open")),
-                "high": _decimal_text(row.get("high")),
-                "low": _decimal_text(row.get("low")),
-            }
-        )
-    points.reverse()
-    return points
+        points[day] = {
+            "date": day,
+            "value": value,
+            "open": _decimal_text(row.get("open")),
+            "high": _decimal_text(row.get("high")),
+            "low": _decimal_text(row.get("low")),
+        }
+    return [points[day] for day in sorted(points)]
 
 
 def _factor_map(payload, *, us: bool) -> dict[str, Decimal]:
@@ -542,12 +545,12 @@ def _forward_adjust(points, factors: dict[str, Decimal]):
     if not factors:
         return []
     latest = factors[max(factors)]
-    if latest == 0:
+    if latest <= 0:
         return []
     adjusted = []
-    for point in points:
+    for point in sorted(points, key=lambda item: str(item.get("date") or "")):
         factor = factors.get(point["date"])
-        if factor is None:
+        if factor is None or factor <= 0:
             continue
         adjusted.append(
             {
@@ -926,16 +929,31 @@ async def instrument_history(
         basis = "qfq" if points else "unadjusted"
         source = path
     else:
-        from .open_cutover import is_repo_symbol
+        from .open_cutover import _realtime_target, is_repo_symbol
 
-        repo = is_repo_symbol(asset.output("ts_code") or asset.normalized_code or "")
-        path = (
-            "/api/v1/findata/bond/repo"
-            if repo
-            else "/api/v1/findata/etf/daily"
-            if asset.asset_kind in {"etf", "fund"}
-            else "/api/v1/findata/stock/quote/daily"
+        code = asset.output("ts_code") or (
+            f"{asset.normalized_code}.{asset.exchange}"
+            if asset.exchange in {"SI", "CSI"} and asset.normalized_code
+            else asset.normalized_code or ""
         )
+        repo = is_repo_symbol(code)
+        target = _realtime_target(code)
+        target_ds = target[0] if target else None
+        if repo:
+            path = "/api/v1/findata/bond/repo"
+        elif target_ds == "rt_cb_k":
+            path = "/api/v1/findata/cb/daily"
+        elif target_ds == "rt_sw_k" or asset.exchange == "SI":
+            path = "/api/v1/findata/index/sector/sw"
+            params = {**params, "ts_code": code}
+        elif target_ds == "rt_idx_k" or asset.asset_kind == "index":
+            path = "/api/v1/findata/index/quote/daily"
+            if code and not params.get("ts_code"):
+                params = {**params, "ts_code": code}
+        elif asset.asset_kind in {"etf", "fund"}:
+            path = "/api/v1/findata/etf/daily"
+        else:
+            path = "/api/v1/findata/stock/quote/daily"
         payload, error = await read(path, params)
         points = history_points(payload)
         source = path
@@ -1425,7 +1443,12 @@ def _latest_row(payload):
     found = [row for row in rows(payload) if isinstance(row, dict)]
     if not found:
         return {}
-    return max(found, key=lambda row: str(row.get("trade_date") or row.get("end_date") or ""))
+
+    def key(row):
+        raw = first(row, "trade_date", "end_date", "date", "report_date", "as_of", "nav_date")
+        return iso_date(raw) or str(raw or "")
+
+    return max(found, key=key)
 
 
 def _put_metric(metrics, key, value, **extra):
@@ -1809,13 +1832,18 @@ async def stock_detail(asset):
         closes = []
         if factors:
             latest_factor = factors[max(factors)]
-            for row in sorted(rows(loaded.get("daily")), key=lambda item: str(item.get("trade_date") or "")):
-                day = iso_date(row.get("trade_date"))
-                close = _as_decimal(row.get("close"))
-                factor = factors.get(day)
-                if close is None or factor is None or latest_factor == 0:
-                    continue
-                closes.append(close * factor / latest_factor)
+            if latest_factor > 0:
+                daily_by_day: dict[str, Decimal] = {}
+                for row in rows(loaded.get("daily")):
+                    day = iso_date(row.get("trade_date"))
+                    close = _as_decimal(row.get("close"))
+                    if day and close is not None and close > 0:
+                        daily_by_day[day] = close
+                for day in sorted(daily_by_day):
+                    factor = factors.get(day)
+                    if factor is None or factor <= 0:
+                        continue
+                    closes.append(daily_by_day[day] * factor / latest_factor)
         vol, drawdown = _risk_from_closes(closes)
         _put_metric(
             metrics,

@@ -118,3 +118,37 @@ test('duplicate financial periods collapse before display', () => {
   const rows = dedupeFinancialRows([{ key: 'revenue', values: [{ period: '20260930', value: 1 }, { period: '2026-09-30', value: 2 }, { period: '20260630', value: 3 }] }]);
   assert.deepEqual(rows[0].values.map((item) => item.value), [1, 3]);
 });
+test('descending history sorts ascending before appending or merging live session candle', () => {
+  const descending = [
+    { date: '2026-12-07', value: '350', open: '349', high: '352', low: '348' },
+    { date: '2026-06-09', value: '304', open: '300', high: '306', low: '298' },
+    { date: '2025-12-09', value: '277', open: '275', high: '280', low: '274' },
+  ];
+  const appended = chartBars(applyLiveCandle(
+    descending,
+    { available: true, price: 354.05, open: 350.63, high: 354.70, low: 348.16, as_of: '2026-12-09T04:00:00+08:00' },
+    'US',
+  ));
+  assert.deepEqual(appended.map((bar) => bar.date), ['2025-12-09', '2026-06-09', '2026-12-07', '2026-12-08']);
+  assert.equal(appended.at(-1).live, true);
+  assert.equal(appended.at(-1).close, 354.05);
+
+  const merged = chartBars(applyLiveCandle(
+    descending,
+    { available: true, price: 355, open: 350, high: 356, low: 347, as_of: '2026-12-08T04:00:00+08:00' },
+    'US',
+  ));
+  assert.deepEqual(merged.map((bar) => bar.date), ['2025-12-09', '2026-06-09', '2026-12-07']);
+  assert.equal(merged.at(-1).close, 355);
+  assert.equal(merged.at(-1).high, 356);
+  assert.equal(merged.at(-1).low, 347);
+  assert.equal(merged.at(-1).live, true);
+
+  const direct = chartBars([
+    { date: '20261209', close: 508, open: 500, high: 512, low: 498 },
+    { date: '20260608', close: 420, open: 418, high: 425, low: 415 },
+    { date: '2026-12-09', close: 510, open: 500, high: 515, low: 498 },
+  ]);
+  assert.deepEqual(direct.map((bar) => bar.date), ['2026-06-08', '2026-12-09']);
+  assert.equal(direct.at(-1).close, 510);
+});
