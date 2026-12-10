@@ -407,6 +407,12 @@ class QuoteCacheAsOfMigrationTests(unittest.TestCase):
             payload = watchlist._quotes_payload(rows2)
             self.assertEqual(payload["items"][0]["as_of"], "2026-12-09T15:00:00+08:00")
             self.assertEqual(payload["items"][0]["updated_at"], "2026-12-09T14:00:00Z")
+            # MySQL 严格模式 DOUBLE 列写入端必须把空串/NaN/Inf 收成 None，保留 Decimal 原字符串
+            self.assertIsNone(quotes._as_stored("nan"))
+            self.assertIsNone(quotes._as_stored("inf"))
+            self.assertIsNone(quotes._as_stored("-Infinity"))
+            self.assertIsNone(quotes._as_stored("   "))
+            self.assertEqual(quotes._as_stored("21.53"), "21.53")
             conn.close()
 
 

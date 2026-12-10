@@ -152,13 +152,26 @@ def _num(value: Any) -> float | None:
 
 
 def _as_stored(value: Any) -> Any:
-    """留给 quote_cache 的原值。字符串小数不转 float。"""
+    """留给 quote_cache 的原值。字符串小数不转 float，非有限值统一收成 NULL。"""
     if value is None or value == "":
         return None
-    if isinstance(value, str):
-        return value.strip()
     if isinstance(value, bool):
         return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text.lower() in {
+            "nan",
+            "+nan",
+            "-nan",
+            "inf",
+            "+inf",
+            "-inf",
+            "infinity",
+            "+infinity",
+            "-infinity",
+        }:
+            return None
+        return text
     if isinstance(value, float) and not math.isfinite(value):
         return None
     return value

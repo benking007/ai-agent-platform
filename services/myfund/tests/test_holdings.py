@@ -1149,7 +1149,7 @@ class HoldingsTests(unittest.TestCase):
                 "price": "812.5",
                 "prev_close": "800",
                 "change_pct": "1.56",
-                "quote_time": "2026-09-10 10:00:01",
+                "quote_time": "2026-09-10T10:00:01+08:00",
                 "source": "eastmoney",
             },
         )
@@ -1384,7 +1384,7 @@ class HoldingsTests(unittest.TestCase):
             response.json(),
             {
                 "price": "812.5",
-                "ts": "2026-09-10 10:00:01",
+                "ts": "2026-09-10T10:00:01+08:00",
                 "source": "eastmoney",
             },
         )
@@ -1417,7 +1417,7 @@ class HoldingsTests(unittest.TestCase):
             response.json(),
             {
                 "price": "780.12",
-                "ts": "2026-09-10 10:00:03",
+                "ts": "2026-09-10T10:00:03+08:00",
                 "source": "autd",
             },
         )
