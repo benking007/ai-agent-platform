@@ -94,6 +94,8 @@ def _safe_relative(root: Path, value: str) -> Path | None:
 
 
 def _parse_as_of(value: Any) -> datetime | None:
+    from .market_time import BEIJING_TZ, is_date_only, parse_market_ts
+
     text = str(value or "").strip()
     if not text:
         return None
@@ -103,6 +105,10 @@ def _parse_as_of(value: Any) -> datetime | None:
         return datetime(year, month, 28, tzinfo=timezone.utc)
     if re.fullmatch(r"\d{4}-\d{2}", text):
         text += "-01"
+    if not is_date_only(text):
+        parsed_ts = parse_market_ts(text, naive_tz=BEIJING_TZ)
+        if parsed_ts is not None:
+            return parsed_ts
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:

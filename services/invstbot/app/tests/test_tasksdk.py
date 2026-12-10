@@ -90,7 +90,7 @@ class QuoteMappingTests(unittest.TestCase):
         self.assertEqual(out["prev_close"], 1490.0)
         self.assertIsNone(out["change"])
         self.assertIsNone(out["change_percent"])
-        self.assertEqual(out["time"], "2026-08-27T02:00:00Z")
+        self.assertEqual(out["time"], "2026-08-27T10:00:00+08:00")
         self.assertEqual(out["source"], "open_financedb:rt_k")
         self.assertIn("源没有该字段", out["unavailable_fields"]["change"])
         self.assertEqual(fake.calls, [("rt_k", ["600519.SH"])])

@@ -20,8 +20,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from .asset_identity import AssetIdentity, resolve_asset_identity
 from .auth import get_current_user
 from .db import get_conn
+from .market_time import (
+    BEIJING_TZ,
+    market_timezone_name,
+    market_today,
+    normalize_quote_as_of,
+    session_day as market_session_day,
+)
 from .proxy import _proxy_get
 from .tasksdk.ifund_client import IfundClient
+from .time_semantics import UTC
 
 router = APIRouter(
     prefix="/api/instruments",
@@ -100,30 +108,8 @@ def positive(value):
 
 
 def session_day(stamp, market):
-    """Exchange session date. US quotes are stamped in Beijing time by the quote feed."""
-    text = str(stamp or "").strip()
-    if not text:
-        return None
-    if re.fullmatch(r"\d{8}", text) or re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-        return iso_date(text)
-    shanghai = ZoneInfo("Asia/Shanghai")
-    if re.fullmatch(r"\d{14}", text):
-        try:
-            moment = datetime.strptime(text, "%Y%m%d%H%M%S").replace(tzinfo=shanghai)
-        except ValueError:
-            return None
-    else:
-        cleaned = text.replace("Z", "+00:00")
-        if " " in cleaned and "T" not in cleaned:
-            cleaned = cleaned.replace(" ", "T", 1)
-        try:
-            moment = datetime.fromisoformat(cleaned)
-        except ValueError:
-            return iso_date(text)
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=shanghai)
-    zone = ZoneInfo("America/New_York") if market == "US" else shanghai
-    return moment.astimezone(zone).date().isoformat()
+    """Exchange session date locked strictly to the market's exchange timezone."""
+    return market_session_day(stamp, market, naive_tz=BEIJING_TZ)
 
 
 def history_points(
@@ -273,6 +259,9 @@ def subject(asset):
             if asset.market in {"US", "GLOBAL"}
             else "HKD" if asset.market == "HK" else "CNY"
         ),
+        "market_timezone": market_timezone_name(
+            asset.market, asset_kind=asset.asset_kind, symbol=asset.normalized_code
+        ),
     }
 
 
@@ -363,21 +352,38 @@ def quote_row(row, asset, source, *, nav=False):
         prev_dec = _as_decimal(raw_prev)
         if price_dec is not None and prev_dec is not None and prev_dec > 0:
             change = float((price_dec / prev_dec - Decimal(1)) * Decimal(100))
-    stamp = first(
-        row,
-        "quote_time",
-        "source_time",
-        "trade_time",
-        "time",
-        "updated_at",
-        "datetime",
-        "collected_at",
-        "fetched_at",
-        "_fetched_at",
-        *(("nav_date", "date", "trade_date") if nav else ("date", "trade_date")),
-    )
-    if row.get("update_time"):
-        stamp = f"{row.get('date') or ''} {row['update_time']}".strip()
+    as_of = None
+    if nav:
+        raw_nav = first(row, "nav_date", "date", "trade_date", "as_of", "updated_at")
+        as_of = normalize_quote_as_of(raw_nav, naive_tz=UTC) if raw_nav else None
+    else:
+        # 带时区（如开放库 UTC .000000Z）按原时区解析转北京时间；
+        # 仅当无时区后缀时，行情类时间按北京时间解释，服务端 updated_at/fetched_at 按 UTC 解释。
+        market_stamp = first(
+            row,
+            "as_of",
+            "source_time",
+            "quote_time",
+            "time",
+            "datetime",
+            "collected_at",
+            "trade_time",
+        )
+        if market_stamp:
+            as_of = normalize_quote_as_of(market_stamp, naive_tz=BEIJING_TZ)
+        elif row.get("update_time"):
+            as_of = normalize_quote_as_of(
+                row.get("update_time"),
+                naive_tz=BEIJING_TZ,
+                date_hint=row.get("date"),
+            )
+        else:
+            server_stamp = first(row, "updated_at", "fetched_at", "_fetched_at")
+            if server_stamp:
+                as_of = normalize_quote_as_of(server_stamp, naive_tz=UTC)
+            else:
+                raw_day = first(row, "date", "trade_date")
+                as_of = normalize_quote_as_of(raw_day, naive_tz=BEIJING_TZ) if raw_day else None
     return {
         "price": price,
         "change_pct": change,
@@ -388,7 +394,10 @@ def quote_row(row, asset, source, *, nav=False):
         "low": number(first(row, "low", "low_price")),
         "volume": number(first(row, "volume", "vol")),
         "amount": number(row.get("amount")),
-        "as_of": str(stamp) if stamp else None,
+        "as_of": as_of,
+        "market_timezone": market_timezone_name(
+            asset.market, asset_kind=asset.asset_kind, symbol=asset.normalized_code
+        ),
         "source": source,
         "name": first(row, "name", "longname"),
         "available": price is not None,
@@ -819,11 +828,15 @@ async def instrument_history(
     asset: AssetIdentity = Depends(identity),
     range: Literal["1m", "3m", "6m", "1y", "3y"] = "1y",
 ):
-    start = (date.today() - timedelta(days=RANGES[range])).isoformat()
+    today = market_today(
+        asset.market, asset_kind=asset.asset_kind, symbol=asset.normalized_code
+    )
+    start = (today - timedelta(days=RANGES[range])).isoformat()
+    end_compact = today.strftime("%Y%m%d")
     params = {
         "ts_code": asset.output("ts_code"),
         "start_date": start.replace("-", ""),
-        "end_date": date.today().strftime("%Y%m%d"),
+        "end_date": end_compact,
         "limit": 1000,
     }
     basis = "unadjusted"
@@ -840,7 +853,7 @@ async def instrument_history(
             payload, error = await _read_open_rows(
                 path,
                 start=start.replace("-", ""),
-                end=date.today().strftime("%Y%m%d"),
+                end=end_compact,
                 fields="trade_date,xau_usd",
             )
             errors.extend([error] if error else [])
@@ -879,7 +892,7 @@ async def instrument_history(
             window = {
                 "ts_code": asset.output("ts_code"),
                 "start_date": start.replace("-", ""),
-                "end_date": date.today().strftime("%Y%m%d"),
+                "end_date": end_compact,
                 "limit": 1000,
             }
             payload, problems, points = await _adjusted_daily(
@@ -919,7 +932,7 @@ async def instrument_history(
             {
                 "ts_code": ts_code,
                 "start_date": start.replace("-", ""),
-                "end_date": date.today().strftime("%Y%m%d"),
+                "end_date": end_compact,
                 "limit": 1000,
             },
             us=True,
@@ -959,7 +972,7 @@ async def instrument_history(
         source = path
     if error:
         errors.append(error)
-    points = [p for p in points if start <= p["date"] <= date.today().isoformat()]
+    points = [p for p in points if start <= p["date"] <= today.isoformat()]
     if len(points) < 2:
         points = []
     live_as_of = None

@@ -63,7 +63,7 @@ class HoldingPreciousQuoteTests(unittest.TestCase):
         self.assertEqual(got["price"], "500")
         self.assertEqual(got["prev_close"], "490")
         self.assertEqual(got["change_pct"], "2.0408")
-        self.assertEqual(got["quote_time"], "2026-12-09 15:30:00")
+        self.assertEqual(got["quote_time"], "2026-12-09T15:30:00+08:00")
         self.assertEqual(got["source"], "open_financedb:rt_precious")
         self.assertNotIn("AU9999", str(calls))
 

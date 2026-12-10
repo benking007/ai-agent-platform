@@ -1479,7 +1479,7 @@ class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(got["xauusd"]["change_percent"], "1")
         self.assertEqual(got["sh113001"]["change_percent"], "1.00")
         self.assertEqual(got["bj430047"]["change_percent"], "5")
-        self.assertEqual(got["801010.si"]["time"], "2026-12-09 15:00:00")
+        self.assertEqual(got["801010.si"]["time"], "2026-12-09T15:00:00+08:00")
         self.assertEqual(got["hkhsi"]["change_percent"], "1")
 
 

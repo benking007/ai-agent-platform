@@ -230,7 +230,15 @@ def infer_params(
             if target:
                 inferred[name] = target
         elif name in _fin_policy.DATE_PARAM_NAMES:
-            inferred[name] = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
+            from ...market_time import market_timezone
+
+            path_hint = str(params.get("_path") or "")
+            inferred_market = (
+                "US"
+                if "/us/" in path_hint or "us-tycr" in path_hint or "us-trycr" in path_hint
+                else "HK" if "/hk/" in path_hint else "CN"
+            )
+            inferred[name] = datetime.now(market_timezone(inferred_market)).strftime("%Y%m%d")
     return inferred
 
 

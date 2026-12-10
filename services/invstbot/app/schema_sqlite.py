@@ -132,6 +132,7 @@ CREATE TABLE IF NOT EXISTS quote_cache (
     day_low    REAL,
     high_52w   REAL,
     low_52w    REAL,
+    as_of      TEXT,
     updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_quote_cache_item ON quote_cache(item_id);

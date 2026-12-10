@@ -16,9 +16,11 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-_APP = Path(__file__).resolve().parents[2] / "app"
-if str(_APP) not in sys.path:
-    sys.path.insert(0, str(_APP))
+_ROOT = Path(__file__).resolve().parents[2]
+_APP = _ROOT / "app"
+for _path in (_ROOT, _APP):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 from _common import (  # noqa: E402
     add_common_args,
@@ -26,6 +28,11 @@ from _common import (  # noqa: E402
     is_listed_fund,
     load_params,
     normalize_security,
+)
+from app.market_time import (  # noqa: E402
+    BEIJING_TZ,
+    normalize_quote_as_of,
+    session_day as market_session_day,
 )
 from open_financedb import OpenFinanceDbClient, OpenFinanceDbError  # noqa: E402
 
@@ -141,19 +148,13 @@ def _change_text(close, prev):
     return _plain((left / right - Decimal(1)) * Decimal(100))
 
 
-def _shanghai_day(value):
+def _shanghai_day(value, market="CN"):
     if not _given(value):
         return ""
+    day = market_session_day(value, market, naive_tz=BEIJING_TZ)
+    if day:
+        return day.replace("-", "")
     text = str(value).strip()
-    if "T" in text or text.endswith("Z") or "+" in text[10:]:
-        try:
-            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        except ValueError:
-            parsed = None
-        if parsed is not None:
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=SHANGHAI)
-            return parsed.astimezone(SHANGHAI).strftime("%Y%m%d")
     digits = "".join(ch for ch in text if ch.isdigit())
     return digits[:8] if len(digits) >= 8 else ""
 
@@ -344,9 +345,11 @@ def snapshot(symbol, market=None, days=120):
         data["prev_close"] = live.get("pre_close")
         data["change_percent"] = _change_text(live.get("close"), live.get("pre_close"))
         data["price_source"] = "realtime"
-        data["as_of"] = live.get("source_time") or live.get("collected_at")
+        data["as_of"] = normalize_quote_as_of(
+            live.get("source_time") or live.get("collected_at")
+        )
         data["name"] = live.get("name") if _given(live.get("name")) else None
-        quote_day = _shanghai_day(data["as_of"])
+        quote_day = _shanghai_day(data["as_of"], market=selected)
         try:
             blocked = _ex_rights(
                 client, plan["adj"], plan["adj_field"], code, quote_day
@@ -363,7 +366,7 @@ def snapshot(symbol, market=None, days=120):
         pct = daily.get(plan["pct"])
         data["change_percent"] = pct if _given(pct) else None
         data["price_source"] = "daily"
-        data["as_of"] = daily.get("trade_date")
+        data["as_of"] = normalize_quote_as_of(daily.get("trade_date"))
     if not _given(data.get("name")):
         try:
             data["name"] = _name(

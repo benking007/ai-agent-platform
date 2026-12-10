@@ -31,7 +31,7 @@ export function localTodayYmd(now = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
-/** Asia/Shanghai 日历日 YYYY-MM-DD（建仓当日与「今日」比较只用这个时钟）。 */
+/** Asia/Shanghai 日历日 YYYY-MM-DD。 */
 export function shanghaiYmd(now = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Shanghai',
@@ -41,7 +41,25 @@ export function shanghaiYmd(now = new Date()) {
   }).format(now);
 }
 
-function parseCreatedAt(createdAt) {
+/** 标的所在交易所时区（CN→Asia/Shanghai, HK→Asia/Hong_Kong, US/GLOBAL→America/New_York）。 */
+export function marketTimezoneForHolding(holding) {
+  const mkt = String(holding?.market || '').trim().toUpperCase();
+  const type = String(holding?.asset_type || '').trim().toLowerCase();
+  if (mkt === 'US' || mkt === 'USA' || mkt === 'GLOBAL' || type === 'us') return 'America/New_York';
+  if (mkt === 'HK' || mkt === 'HKEX' || type === 'hk') return 'Asia/Hong_Kong';
+  return 'Asia/Shanghai';
+}
+
+export function marketYmd(holding, now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: marketTimezoneForHolding(holding),
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+function parseCreatedAt(createdAt, timeZone = 'Asia/Shanghai') {
   const text = String(createdAt || '').trim();
   if (!text) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
@@ -53,19 +71,24 @@ function parseCreatedAt(createdAt) {
   }
   const parsed = new Date(normalized);
   if (Number.isNaN(parsed.getTime())) return text.slice(0, 10);
-  return shanghaiYmd(parsed);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(parsed);
 }
 
-/** 建仓日：buy_date 优先，否则把 created_at 转到 Asia/Shanghai 日历。 */
+/** 建仓日：buy_date 优先，否则把 created_at 转到标的所在交易所日历。 */
 export function holdingOpenDate(holding) {
   const buyDate = String(holding?.buy_date ?? '').trim();
   if (buyDate) return buyDate.slice(0, 10);
-  return parseCreatedAt(holding?.created_at);
+  return parseCreatedAt(holding?.created_at, marketTimezoneForHolding(holding));
 }
 
 function isOpenedToday(holding, now) {
   const openDate = holdingOpenDate(holding);
-  return Boolean(openDate) && openDate === shanghaiYmd(now);
+  return Boolean(openDate) && openDate === marketYmd(holding, now);
 }
 
 /** 建仓当日用成本价（或 cost_amount/quantity）；过夜用昨收。成本不可得则 null。 */
@@ -307,13 +330,69 @@ export function computeTabSummary(metricsList, fx) {
   };
 }
 
+export function parseQuoteTimeMs(value) {
+  const text = String(value || '').trim();
+  if (!text) return NaN;
+  if (/^\d{14}$/.test(text)) {
+    return Date.parse(`${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}T${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12, 14)}+08:00`);
+  }
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(text)) {
+    let normalized = text.includes('T') ? text : text.replace(' ', 'T');
+    if (/[zZ]$/.test(normalized)) {
+      normalized = `${normalized.slice(0, -1)}Z`;
+    } else if (/[+-]\d{4}$/.test(normalized)) {
+      normalized = `${normalized.slice(0, -2)}:${normalized.slice(-2)}`;
+    } else if (!/[+-]\d{2}:\d{2}$/.test(normalized)) {
+      normalized = `${normalized}+08:00`;
+    }
+    return Date.parse(normalized);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    return Date.parse(`${text}T00:00:00+08:00`);
+  }
+  return Date.parse(text);
+}
+
+export function formatBeijingClock(value) {
+  if (!value) return '';
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text) || /^\d{8}$/.test(text)) return '';
+  if (/^\d{2}:\d{2}:\d{2}$/.test(text)) return text;
+  const ms = parseQuoteTimeMs(text);
+  if (Number.isFinite(ms)) {
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).format(new Date(ms));
+  }
+  const match = text.match(/(\d{2}:\d{2}:\d{2})/);
+  return match ? match[1] : text;
+}
+
 export function latestQuoteTime(quotes) {
-  let latest = '';
+  let latest = null;
+  let latestMs = -Infinity;
   Object.values(quotes || {}).forEach((quote) => {
     const value = quote?.quote_time;
-    if (value && String(value) > latest) latest = String(value);
+    if (!value) return;
+    const text = String(value).trim();
+    if (!text) return;
+    const ms = parseQuoteTimeMs(text);
+    if (Number.isFinite(ms)) {
+      if (ms > latestMs || (ms === latestMs && latest === null)) {
+        latest = text;
+        latestMs = ms;
+      }
+      return;
+    }
+    if (latestMs === -Infinity && (latest === null || text > latest)) {
+      latest = text;
+    }
   });
-  return latest || null;
+  return latest;
 }
 
 /** 黄金录入：市值 = 克重 × 实时金价；缺任一端则无法估算。 */

@@ -21,6 +21,14 @@ from .fund_strategy_policy import (
     policy_calendar_status,
     policy_parameter_snapshot,
 )
+from .market_time import (
+    BEIJING_TZ,
+    HONG_KONG_TZ,
+    NEW_YORK_TZ,
+    format_beijing_iso,
+    normalize_quote_as_of,
+    parse_market_ts,
+)
 from .proxy import _client
 from .quotes import now_iso, parse_ts
 from .returns import nav_change as _nav_change
@@ -73,12 +81,48 @@ def _cn_timezone(policy: dict[str, Any] | None = None) -> timezone:
     return timezone(timedelta(hours=hours))
 
 
+def _in_overseas_session(
+    current_utc: datetime,
+    *,
+    strategy: str | None = None,
+    market: str | None = None,
+) -> bool:
+    """判断 QDII / 黄金基金对应的海外盘（港股/美股/COMEX）是否处于交易时段。"""
+    strat = str(strategy or "").strip().lower()
+    mkt = str(market or "").strip().upper()
+    if strat not in {"qdii", "gold"} and mkt not in {"HK", "US", "GLOBAL"}:
+        return False
+
+    if mkt == "HK" or strat == "qdii":
+        hk_now = current_utc.astimezone(HONG_KONG_TZ)
+        if hk_now.weekday() < 5:
+            hk_t = hk_now.time()
+            if time(9, 30) <= hk_t <= time(12, 0) or time(13, 0) <= hk_t <= time(16, 0):
+                return True
+
+    if mkt == "US" or strat == "qdii":
+        et_now = current_utc.astimezone(NEW_YORK_TZ)
+        if et_now.weekday() < 5 and time(9, 30) <= et_now.time() <= time(16, 0):
+            return True
+
+    if mkt == "GLOBAL" or strat == "gold":
+        et_now = current_utc.astimezone(NEW_YORK_TZ)
+        et_minute = et_now.hour * 60 + et_now.minute + et_now.second / 60
+        sunday_idx = (et_now.weekday() + 1) % 7
+        week_minute = sunday_idx * 1440 + et_minute
+        if 18 * 60 <= week_minute < 5 * 1440 + 18 * 60:
+            return True
+    return False
+
+
 def est_stale_seconds(
     now: datetime | None = None,
     *,
     policy: dict[str, Any] | None = None,
+    strategy: str | None = None,
+    market: str | None = None,
 ) -> int:
-    """返回估算缓存 TTL：A 股盘中 90 秒，其余时段 1 小时。"""
+    """返回估算缓存 TTL：对应市场盘中 90 秒，其余时段 1 小时（QDII/黄金覆盖海外盘）。"""
     effective = _policy(policy)
     calendar = effective["trading_calendar"]
     local_tz = _cn_timezone(effective)
@@ -89,14 +133,22 @@ def est_stale_seconds(
         current = current.astimezone(local_tz)
     holidays = {date.fromisoformat(str(raw)) for raw in calendar["holidays"]}
     ttl = calendar["estimate_cache_ttl_seconds"]
-    if current.weekday() >= 5 or current.date() in holidays:
-        return int(ttl["out_of_session"])
-    current_time = current.time()
-    in_session = any(
-        (_parse_hms(start) or time.min) <= current_time <= (_parse_hms(end) or time.max)
-        for start, end in calendar["sessions"]
-    )
-    return int(ttl["in_session"] if in_session else ttl["out_of_session"])
+    in_cn_session = False
+    if current.weekday() < 5 and current.date() not in holidays:
+        current_time = current.time()
+        in_cn_session = any(
+            (_parse_hms(start) or time.min)
+            <= current_time
+            <= (_parse_hms(end) or time.max)
+            for start, end in calendar["sessions"]
+        )
+    if in_cn_session:
+        return int(ttl["in_session"])
+    if _in_overseas_session(
+        current.astimezone(timezone.utc), strategy=strategy, market=market
+    ):
+        return int(ttl["in_session"])
+    return int(ttl["out_of_session"])
 
 
 _REALTIME_QUOTES_CACHE: dict[tuple[str, ...], tuple[float, dict[str, dict]]] = {}
@@ -584,15 +636,16 @@ def _quote_trade_date(
     *,
     policy: dict[str, Any] | None = None,
 ) -> date | None:
+    cn_tz = _cn_timezone(policy)
     for q in quotes.values():
         if not isinstance(q, dict):
             continue
         raw = q.get("time") or q.get("trade_date")
         if not raw:
             continue
-        dt = parse_ts(str(raw))
+        dt = parse_market_ts(str(raw), naive_tz=cn_tz)
         if dt is not None:
-            return dt.astimezone(_cn_timezone(policy)).date()
+            return dt.astimezone(cn_tz).date()
         d = parse_nav_date(raw)
         if d:
             return d
@@ -914,9 +967,10 @@ def maybe_write_estimate_error(
     est_t = None
     est_time = (est or {}).get("est_time")
     if est_time:
-        dt = parse_ts(str(est_time))
+        cn_tz = _cn_timezone(policy)
+        dt = parse_market_ts(str(est_time), naive_tz=cn_tz)
         if dt is not None:
-            local = dt.astimezone(_cn_timezone(policy))
+            local = dt.astimezone(cn_tz)
             est_day = local.date()
             est_t = local.time()
     nav_d = parse_nav_date(actual_date)
@@ -990,6 +1044,12 @@ def _finalize(
     est_nav = None
     if r_est is not None and nav_prev is not None:
         est_nav = round(nav_prev * (1.0 + r_est / 100.0), 6)
+    cn_tz = _cn_timezone(policy)
+    normalized_est_time = (
+        normalize_quote_as_of(est_time, naive_tz=cn_tz)
+        if est_time
+        else format_beijing_iso(datetime.now(timezone.utc))
+    )
     result = {
         "code": bare_code(code),
         "name": name,
@@ -997,7 +1057,7 @@ def _finalize(
         "nav_date": nav_date,
         "est_nav": est_nav,
         "est_change_pct": None if r_est is None else round(r_est, 4),
-        "est_time": est_time or now_iso(),
+        "est_time": normalized_est_time,
         "strategy": strategy,
         "breakdown": {**_EMPTY_BREAKDOWN, **breakdown},
         "alpha": alpha,
@@ -1006,7 +1066,7 @@ def _finalize(
         "bias_n": bias_n,
         "disclaimer": disclaimer,
         "source": source,
-        "asof": now_iso(),
+        "asof": format_beijing_iso(datetime.now(timezone.utc)),
         "error": None,
     }
     return _attach_policy_metadata(
@@ -1628,9 +1688,10 @@ class FundDataClient:
         raw = q.get("time") or q.get("trade_date")
         d = None
         if raw:
-            dt = parse_ts(str(raw))
+            cn_tz = _cn_timezone()
+            dt = parse_market_ts(str(raw), naive_tz=cn_tz)
             if dt is not None:
-                d = dt.astimezone(_cn_timezone()).date()
+                d = dt.astimezone(cn_tz).date()
             else:
                 d = parse_nav_date(raw)
         latest = await self.latest_trade_date()
@@ -2508,6 +2569,8 @@ def is_est_stale(
     *,
     now: datetime | None = None,
     policy: dict[str, Any] | None = None,
+    strategy: str | None = None,
+    market: str | None = None,
 ) -> bool:
     dt = parse_ts(updated_at)
     if dt is None:
@@ -2518,7 +2581,7 @@ def is_est_stale(
     else:
         reference = reference.astimezone(timezone.utc)
     ttl = (
-        est_stale_seconds(now, policy=policy)
+        est_stale_seconds(now, policy=policy, strategy=strategy, market=market)
         if stale_seconds is None
         else stale_seconds
     )

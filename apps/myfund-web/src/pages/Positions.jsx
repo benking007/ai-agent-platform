@@ -13,6 +13,7 @@ import {
   defaultsForAssetType,
   deriveSavePayload,
   estimatedGoldMarketValue,
+  formatBeijingClock,
   impliedCostPrice,
   latestQuoteTime,
   matchSearchItem,
@@ -92,13 +93,7 @@ function pillClass(value) {
 }
 
 function formatQuoteClock(value) {
-  if (!value) return '';
-  const text = String(value);
-  const match = text.match(/(\d{2}:\d{2}:\d{2})/);
-  if (match) return match[1];
-  const date = new Date(text);
-  if (Number.isNaN(date.getTime())) return text;
-  return date.toLocaleTimeString('zh-CN', { hour12: false });
+  return formatBeijingClock(value);
 }
 
 function formatNavDate(value) {

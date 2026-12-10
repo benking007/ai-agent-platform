@@ -31,6 +31,7 @@ from .fund_estimate import (
     restore_estimate_policy_metadata,
 )
 from .fund_strategy_policy import get_fund_strategy_policy
+from .market_time import BEIJING_TZ, normalize_quote_as_of, parse_market_ts
 from .returns import interval_return, parse_nav_date, period_returns, to_nav_points
 from .watchlist import _get_owned_group, ensure_default_group
 
@@ -201,11 +202,17 @@ async def fetch_live_nav_snapshots(codes: list[str]) -> dict[str, dict]:
 def _est_payload(est: dict | None, *, compact: bool = True) -> dict | None:
     if not est:
         return None
+    raw_est_time = est.get("est_time")
+    normalized_est_time = (
+        normalize_quote_as_of(raw_est_time, naive_tz=BEIJING_TZ)
+        if raw_est_time
+        else None
+    )
     if est.get("est_change_pct") is None and est.get("est_nav") is None:
         return {
             "est_change_pct": None,
             "est_nav": None,
-            "est_time": est.get("est_time"),
+            "est_time": normalized_est_time,
             "strategy": est.get("strategy"),
             "disclaimer": est.get("disclaimer") or DISCLAIMER,
             "error": est.get("error"),
@@ -218,7 +225,7 @@ def _est_payload(est: dict | None, *, compact: bool = True) -> dict | None:
     out = {
         "est_change_pct": est.get("est_change_pct"),
         "est_nav": est.get("est_nav"),
-        "est_time": est.get("est_time"),
+        "est_time": normalized_est_time,
         "strategy": est.get("strategy"),
         "disclaimer": est.get("disclaimer") or DISCLAIMER,
         "confidence": est.get("confidence"),
@@ -364,18 +371,37 @@ async def list_watchlist_funds(
         snap = live or cached_nav or {}
         rets = ret_map.get(code) or {}
         est = est_map.get(code)
-        # 当日快照不再用 fund_nav_cache TTL 驱动刷新；估算仍走 3s 轮询。
-        est_stale = is_est_stale((est or {}).get("updated_at"))
+        # 当日快照不再用 fund_nav_cache TTL 驱动刷新；估算仍走 3s 轮询（QDII/黄金覆盖海外盘）。
+        est_stale = is_est_stale(
+            (est or {}).get("updated_at"),
+            strategy=(est or {}).get("strategy"),
+        )
         if est is None or est_stale:
             need_refresh = True
             refresh_src.append(r)
         updated = None
-        if cached_nav and cached_nav.get("updated_at"):
-            updated = cached_nav["updated_at"]
-        if est and est.get("updated_at") and (updated is None or est["updated_at"] > updated):
-            updated = est["updated_at"]
-        if updated and (latest is None or updated > latest):
-            latest = updated
+        updated_dt = None
+        for candidate in (
+            cached_nav.get("updated_at") if cached_nav else None,
+            est.get("updated_at") if est else None,
+        ):
+            if not candidate:
+                continue
+            cand_dt = parse_market_ts(candidate)
+            if updated is None:
+                updated, updated_dt = candidate, cand_dt
+            elif cand_dt is not None and (updated_dt is None or cand_dt > updated_dt):
+                updated, updated_dt = candidate, cand_dt
+            elif cand_dt is None and updated_dt is None and str(candidate) > str(updated):
+                updated = candidate
+        if updated:
+            latest_dt = parse_market_ts(latest) if latest else None
+            if latest is None:
+                latest = updated
+            elif updated_dt is not None and (latest_dt is None or updated_dt > latest_dt):
+                latest = updated
+            elif updated_dt is None and latest_dt is None and str(updated) > str(latest):
+                latest = updated
         payload.append(
             {
                 "id": r["id"],

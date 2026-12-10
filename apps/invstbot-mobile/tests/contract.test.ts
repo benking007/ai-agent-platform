@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { changeTone, formatChange, formatPrice, scheduleLabel } from '../src/lib/format.ts';
+import { changeTone, formatChange, formatPrice, formatQuoteTime, marketTimezone, scheduleLabel } from '../src/lib/format.ts';
 import { paths } from '../src/lib/contract.ts';
 import { bubblesFromRuns, mergeRuns, microAppCards } from '../src/lib/thread.ts';
 
@@ -86,4 +86,12 @@ test('quote formatting follows red-up green-down tones', () => {
   assert.equal(changeTone(-2), 'down');
   assert.equal(changeTone(0), 'flat');
   assert.equal(scheduleLabel('daily', '09:00'), '每天 09:00');
+  assert.equal(marketTimezone('US'), 'America/New_York');
+  assert.equal(marketTimezone('GLOBAL'), 'America/New_York');
+  assert.equal(marketTimezone('HK'), 'Asia/Hong_Kong');
+  assert.equal(marketTimezone('CN'), 'Asia/Shanghai');
+  assert.equal(formatQuoteTime('2026-12-09T07:00:00.000000Z', { market: 'CN' }), '2026-12-09 15:00:00');
+  assert.equal(formatQuoteTime('2026-12-09T20:59:59.000000Z', { market: 'US' }), '2026-12-10 04:59:59 北京时间');
+  assert.equal(formatQuoteTime('2026-12-10T05:23:39.500823Z', { compact: true }), '12-10 13:23');
+  assert.equal(formatQuoteTime('20261209', { compact: true }), '2026-12-09');
 });

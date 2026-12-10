@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyLiveCandle, chartBars, chartScale, chartSegments, dedupeFinancialRows, defaultResearch, detailQuestion, displayDate, formatBenchmark, formatHoldingPeriod, formatMetricStamp, formatScale, fundTypeLabel, instrumentTarget, metricValue, peersHeading, researchBoundary, selectResearchMetrics, seriesStyle } from './instrumentDetail.js';
+import { applyLiveCandle, chartBars, chartScale, chartSegments, dedupeFinancialRows, defaultResearch, detailQuestion, displayDate, formatBenchmark, formatHoldingPeriod, formatMetricStamp, formatQuoteTime, formatScale, fundTypeLabel, inferEffectiveMarket, instrumentTarget, marketTimezone, metricValue, peersHeading, researchBoundary, selectResearchMetrics, seriesStyle } from './instrumentDetail.js';
 
 test('instrument targets keep share classes, listing identity and canonical asset kinds', () => {
   assert.deepEqual(instrumentTarget({ code: 'BRK.B', type: 'us' }), { symbol: 'BRK.B', type: 'us', market: '', exchange: '', name: '' });
@@ -151,4 +151,37 @@ test('descending history sorts ascending before appending or merging live sessio
   ]);
   assert.deepEqual(direct.map((bar) => bar.date), ['2026-06-08', '2026-12-09']);
   assert.equal(direct.at(-1).close, 510);
+});
+test('quote timestamps render in Beijing time with no raw Z suffix and correct market sessions', () => {
+  assert.equal(displayDate('2026-12-09T07:00:00.000000Z'), '2026-12-09 15:00:00');
+  assert.equal(displayDate('2026-12-10T05:23:39.500823Z'), '2026-12-10 13:23:39');
+  assert.equal(displayDate('20261209'), '2026-12-09');
+  assert.equal(displayDate('2026-12-09 15:00:00'), '2026-12-09 15:00:00');
+
+  // 详版跨时区市场附带北京时间标注，本土市场不重复标注
+  assert.equal(formatQuoteTime('2026-12-09T07:00:00.000000Z', { market: 'CN', language: 'zh' }), '2026-12-09 15:00:00');
+  assert.equal(formatQuoteTime('2026-12-09T20:59:59.000000Z', { market: 'US', language: 'zh' }), '2026-12-10 04:59:59 北京时间');
+  assert.equal(formatQuoteTime('2026-12-09T20:59:59.000000Z', { market: 'GLOBAL', language: 'en' }), '2026-12-10 04:59:59 Beijing');
+
+  // 自选列表简洁版：实时显示 MM-DD HH:MM（北京时间），历史日线显示 YYYY-MM-DD
+  assert.equal(formatQuoteTime('2026-12-09T07:00:00.000000Z', { compact: true }), '12-09 15:00');
+  assert.equal(formatQuoteTime('2026-12-10T05:23:39.500823Z', { compact: true }), '12-10 13:23');
+  assert.equal(formatQuoteTime('20261209', { compact: true }), '2026-12-09');
+  assert.equal(formatQuoteTime('2026-12-09', { compact: true }), '2026-12-09');
+
+  // 缺 market 字段时仍能推断 GLOBAL / US / HK / CN
+  assert.equal(inferEffectiveMarket({ type: 'metal', symbol: 'XAUUSD' }), 'GLOBAL');
+  assert.equal(inferEffectiveMarket({ type: 'metal', symbol: 'AUTD' }), 'CN');
+  assert.equal(inferEffectiveMarket({ type: 'us', symbol: 'AAPL' }), 'US');
+  assert.equal(inferEffectiveMarket({ type: 'hk', symbol: '00700' }), 'HK');
+  assert.equal(marketTimezone('GLOBAL'), 'America/New_York');
+  assert.equal(marketTimezone('HK'), 'Asia/Hong_Kong');
+
+  // GLOBAL 国际金在北京凌晨 04:30（纽约 15:30）归入纽约前一日 K 线
+  const goldBars = chartBars(applyLiveCandle(
+    [{ date: '2026-12-08', value: 2640, open: 2635, high: 2650, low: 2630 }],
+    { available: true, price: 2680, open: 2655, high: 2688, low: 2650, as_of: '2026-12-09T20:30:00.000000Z' },
+    'GLOBAL',
+  ));
+  assert.deepEqual(goldBars.map((bar) => bar.date), ['2026-12-08', '2026-12-09']);
 });

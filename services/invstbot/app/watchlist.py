@@ -14,7 +14,8 @@ from pydantic import BaseModel, Field
 from .asset_identity import get_asset_identity_resolver
 from .auth import get_current_user
 from .background_tasks import BackgroundTaskRejected, spawn_background_task
-from .db import get_conn, table_columns
+from .db import get_conn, quote_cache_has_as_of, table_columns
+from .market_time import normalize_quote_as_of
 from .quotes import is_stale, refresh_quotes_for_items
 from .service_role import current_role
 from .tasksdk.ifund_client import IfundClient
@@ -288,11 +289,13 @@ def _read_quote_rows(conn, user_id: int, group_id: int, item_types: list[str]) -
     type_filter = ""
     if item_types:
         type_filter = f" AND wi.type IN ({','.join('?' for _ in item_types)})"
+    as_of_col = "qc.as_of" if quote_cache_has_as_of(conn) else "NULL AS as_of"
     return conn.execute(
         f"""
         SELECT wi.id, wi.symbol, wi.name, wi.type, wi.market, wi.exchange, wi.group_id,
                qc.price, qc.change, qc.change_pct, qc.market_cap,
-               qc.day_high, qc.day_low, qc.high_52w, qc.low_52w, qc.updated_at
+               qc.day_high, qc.day_low, qc.high_52w, qc.low_52w,
+               {as_of_col}, qc.updated_at
         FROM watchlist_item wi
         LEFT JOIN quote_cache qc ON qc.symbol = wi.symbol
         WHERE wi.user_id = ? AND wi.group_id = ?{type_filter}
@@ -309,6 +312,7 @@ def _quotes_payload(rows) -> dict:
     for r in rows:
         if r["updated_at"] and (latest is None or r["updated_at"] > latest):
             latest = r["updated_at"]
+        raw_as_of = r["as_of"] if "as_of" in r.keys() else None
         payload_items.append(
             {
                 "id": r["id"],
@@ -322,6 +326,7 @@ def _quotes_payload(rows) -> dict:
                 "day_low": r["day_low"],
                 "high_52w": r["high_52w"],
                 "low_52w": r["low_52w"],
+                "as_of": normalize_quote_as_of(raw_as_of) if raw_as_of else None,
                 "updated_at": r["updated_at"],
             }
         )

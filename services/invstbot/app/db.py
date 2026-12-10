@@ -649,6 +649,9 @@ def _migrate_mysql(conn) -> None:
         "task_template": {
             "card_config": "VARCHAR(8192) NOT NULL DEFAULT '{}'",
         },
+        "quote_cache": {
+            "as_of": "VARCHAR(64) NULL",
+        },
         "automation_task": {
             "prompt": "TEXT",
             "notify_channel": "TEXT",
@@ -1028,6 +1031,7 @@ def init_db() -> None:
         _migrate_user_columns(conn)
         _migrate_model_columns(conn)
         conn.executescript(SCHEMA)
+        _ensure_quote_cache_as_of_column(conn)
         from .user_llm_schema import ensure_sqlite_columns as ensure_user_llm_columns
 
         ensure_user_llm_columns(conn)
@@ -1391,6 +1395,22 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
         "ON automation_task(strategy_id, strategy_revision_id)"
     )
     conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _ensure_quote_cache_as_of_column(conn) -> None:
+    """旧库 quote_cache 补 as_of 列，保存上游真实行情时间（区分缓存抓取时间 updated_at）。"""
+    if _is_mysql_conn(conn):
+        _mysql_add_column_if_missing(conn, "quote_cache", "as_of", "VARCHAR(64) NULL")
+        return
+    cols = table_columns(conn, "quote_cache")
+    if cols and "as_of" not in cols:
+        conn.execute("ALTER TABLE quote_cache ADD COLUMN as_of TEXT")
+
+
+def quote_cache_has_as_of(conn) -> bool:
+    """兼容无 DDL 权限的存量 MySQL 库：尚未补列前返回 False。"""
+    cols = table_columns(conn, "quote_cache")
+    return "as_of" in cols
 
 
 def _ensure_mybot_run_proposal_column(conn) -> None:
