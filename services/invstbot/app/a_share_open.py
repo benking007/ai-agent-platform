@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .market_time import BEIJING_TZ, normalize_quote_as_of
 from .open_financedb import (
     DatasetRows,
     OpenFinanceDbClient,
@@ -112,7 +113,12 @@ def map_realtime_row(row: dict[str, Any], *, original_symbol: str) -> dict[str, 
         "prev_close": row.get("pre_close"),
         "change": None,
         "change_percent": None,
-        "time": row.get("source_time") or row.get("collected_at"),
+        "time": normalize_quote_as_of(
+            row.get("source_time") or row.get("collected_at"), naive_tz=BEIJING_TZ
+        ),
+        "as_of": normalize_quote_as_of(
+            row.get("source_time") or row.get("collected_at"), naive_tz=BEIJING_TZ
+        ),
         "quote_source": "open_financedb:rt_k",
         "unavailable_fields": dict(UNAVAILABLE_REALTIME_FIELDS),
     }

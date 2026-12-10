@@ -92,7 +92,7 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
             result = await api.instrument_quote(api.identity("00700", "hk", "", ""))
         self.assertEqual(result["quote"]["change_pct"], 0)
         self.assertEqual(result["quote"]["open"], 0)
-        self.assertEqual(result["quote"]["as_of"], "20261102113000")
+        self.assertEqual(result["quote"]["as_of"], "2026-11-02T11:30:00+08:00")
         self.assertEqual(result["quote"]["delay_minutes"], 15)
         with patch.object(
             api,
@@ -120,7 +120,7 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
             result = await api.instrument_quote(api.identity("000001", "fund", "", ""))
             fetch.assert_not_called()
         self.assertEqual(result["quote"]["price"], 1.2345)
-        self.assertEqual(result["quote"]["as_of"], "20261101")
+        self.assertEqual(result["quote"]["as_of"], "2026-11-01")
         self.assertAlmostEqual(result["quote"]["change_pct"], (1.2345 / 1.2 - 1) * 100)
         mock.get.side_effect = RuntimeError("private credentials: secret")
         with patch.object(api, "IfundClient", return_value=mock), patch.object(
@@ -510,7 +510,7 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["quote"]["price"], 2500)
         self.assertEqual(result["quote"]["prev_close"], 2400)
         self.assertEqual(result["quote"]["change_pct"], 4.1667)
-        self.assertEqual(result["quote"]["as_of"], "2026-11-02 10:01:00")
+        self.assertEqual(result["quote"]["as_of"], "2026-11-02T10:01:00+08:00")
         fin.assert_not_awaited()
         def fake_autd(self, dataset_id, codes):
             if dataset_id != "rt_precious" or list(codes) != ["AUTD"]:
@@ -1406,8 +1406,8 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                         "high": "21.99",
                         "low": "21.28",
                         "vol": "123456",
-                        "source_time": "2026-12-09 15:00:00",
-                        "collected_at": "2026-12-09 15:00:05",
+                        "source_time": "2026-12-09T07:00:00.000000Z",
+                        "collected_at": "2026-12-09T07:00:05.000000Z",
                         "stale": False,
                     }
                 ],
@@ -1431,23 +1431,24 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(quote["high"], 21.99)
         self.assertEqual(quote["low"], 21.28)
         self.assertEqual(quote["volume"], 123456.0)
-        self.assertEqual(quote["as_of"], "2026-12-09 15:00:00")
+        self.assertEqual(quote["as_of"], "2026-12-09T15:00:00+08:00")
+        self.assertEqual(quote["market_timezone"], "Asia/Shanghai")
 
     def test_quote_row_timestamp_fallbacks_for_open_realtime_and_daily(self):
         asset_cn = api.identity("000426", "stock", "CN", "XSHE")
         from_collected = api.quote_row(
-            {"close": "21.53", "pre_close": "22.09", "collected_at": "2026-12-09 21:31:00"},
+            {"close": "21.53", "pre_close": "22.09", "collected_at": "2026-12-09T13:31:00.000000Z"},
             asset_cn,
             "open_financedb:rt_k",
         )
-        self.assertEqual(from_collected["as_of"], "2026-12-09 21:31:00")
+        self.assertEqual(from_collected["as_of"], "2026-12-09T21:31:00+08:00")
 
         from_trade_time = api.quote_row(
             {"close": "2060", "pre_close": "2000", "trade_time": "2026-12-09 15:00:00"},
             asset_cn,
             "open_financedb:rt_sw_k",
         )
-        self.assertEqual(from_trade_time["as_of"], "2026-12-09 15:00:00")
+        self.assertEqual(from_trade_time["as_of"], "2026-12-09T15:00:00+08:00")
 
         asset_us = api.identity("AAPL", "us", "US", "")
         from_trade_date = api.quote_row(
@@ -1455,7 +1456,8 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
             asset_us,
             "open_financedb:us_daily",
         )
-        self.assertEqual(from_trade_date["as_of"], "20261209")
+        self.assertEqual(from_trade_date["as_of"], "2026-12-09")
+        self.assertEqual(from_trade_date["market_timezone"], "America/New_York")
         self.assertEqual(from_trade_date["change_pct"], 2.0)
 
     def test_membership_is_account_scoped_and_not_selected_group_scoped(self):

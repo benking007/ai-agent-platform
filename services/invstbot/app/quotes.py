@@ -31,7 +31,14 @@ from .a_share_open import (
     fetch_realtime_quotes,
 )
 from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
-from .db import get_conn
+from .db import get_conn, quote_cache_has_as_of
+from .market_time import (
+    BEIJING_TZ,
+    is_within_window,
+    market_today,
+    normalize_quote_as_of,
+    parse_market_ts,
+)
 from .open_cutover import _realtime_target, bse_old_ts_code, no_realtime_symbol
 from .open_financedb import OpenFinanceDbClient, OpenFinanceDbError
 
@@ -67,16 +74,12 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def parse_ts(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        dt = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt
+def parse_ts(
+    value: str | None,
+    *,
+    naive_tz: timezone | Any = timezone.utc,
+) -> datetime | None:
+    return parse_market_ts(value, naive_tz=naive_tz)
 
 
 def is_stale(updated_at: str | None) -> bool:
@@ -149,13 +152,26 @@ def _num(value: Any) -> float | None:
 
 
 def _as_stored(value: Any) -> Any:
-    """留给 quote_cache 的原值。字符串小数不转 float。"""
+    """留给 quote_cache 的原值。字符串小数不转 float，非有限值统一收成 NULL。"""
     if value is None or value == "":
         return None
-    if isinstance(value, str):
-        return value.strip()
     if isinstance(value, bool):
         return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text.lower() in {
+            "nan",
+            "+nan",
+            "-nan",
+            "inf",
+            "+inf",
+            "-inf",
+            "infinity",
+            "+infinity",
+            "-infinity",
+        }:
+            return None
+        return text
     if isinstance(value, float) and not math.isfinite(value):
         return None
     return value
@@ -373,11 +389,8 @@ def global_index_code(symbol: str) -> str | None:
 
 
 def _collected_within(row: dict, seconds: int) -> bool:
-    """是否还在刷新看 collected_at。没有这个时间就不当有效盘中。"""
-    collected = parse_ts(str(row.get("collected_at") or ""))
-    if collected is None:
-        return False
-    return (datetime.now(timezone.utc) - collected).total_seconds() <= seconds
+    """是否还在刷新看 collected_at。没有这个时间或时钟超前异常都不当有效盘中。"""
+    return is_within_window(row.get("collected_at"), seconds, naive_tz=timezone.utc)
 
 
 def load_index_global_quote(symbol: str) -> dict | None:
@@ -462,6 +475,8 @@ def _quote_from_realtime(symbol: str, row: dict, dataset_id: str) -> dict:
     change = row.get("change")
     if not _given(change):
         change = _change_amount_text(close, prev)
+    raw_time = row.get("source_time") or row.get("trade_time") or row.get("collected_at")
+    as_of = normalize_quote_as_of(raw_time, naive_tz=BEIJING_TZ)
     return {
         "symbol": symbol,
         "last": close,
@@ -472,7 +487,8 @@ def _quote_from_realtime(symbol: str, row: dict, dataset_id: str) -> dict:
         "high": row.get("high"),
         "low": row.get("low"),
         "name": row.get("name"),
-        "time": row.get("source_time") or row.get("trade_time") or row.get("collected_at"),
+        "time": as_of,
+        "as_of": as_of,
         "quote_source": f"open_financedb:{dataset_id}",
     }
 
@@ -486,6 +502,7 @@ def _quote_from_daily(symbol: str, row: dict, pct_field: str, source: str) -> di
     change = row.get("change")
     if not _given(change):
         change = _change_amount_text(close, prev)
+    as_of = normalize_quote_as_of(row.get("trade_date"))
     return {
         "symbol": symbol,
         "last": close,
@@ -496,7 +513,8 @@ def _quote_from_daily(symbol: str, row: dict, pct_field: str, source: str) -> di
         "high": row.get("high"),
         "low": row.get("low"),
         "name": row.get("name"),
-        "time": row.get("trade_date"),
+        "time": as_of,
+        "as_of": as_of,
         "quote_source": source,
     }
 
@@ -629,6 +647,17 @@ def load_precious_quotes(symbols: list[str]) -> tuple[list[dict], dict[str, dict
         change = row.get("change")
         if not _given(change):
             change = _change_amount_text(price, prev)
+        raw_time = row.get("source_time") or row.get("collected_at")
+        if raw_time:
+            as_of = normalize_quote_as_of(raw_time, naive_tz=BEIJING_TZ)
+        elif row.get("update_time"):
+            as_of = normalize_quote_as_of(
+                row.get("update_time"),
+                naive_tz=BEIJING_TZ,
+                date_hint=row.get("date"),
+            )
+        else:
+            as_of = normalize_quote_as_of(row.get("date"))
         quotes[symbol.strip().lower()] = {
             "symbol": symbol,
             "last": price,
@@ -640,11 +669,8 @@ def load_precious_quotes(symbols: list[str]) -> tuple[list[dict], dict[str, dict
             "name": row.get("name"),
             "date": row.get("date"),
             "update_time": row.get("update_time"),
-            "time": (
-                row.get("source_time")
-                or row.get("collected_at")
-                or row.get("update_time")
-            ),
+            "time": as_of,
+            "as_of": as_of,
             "quote_source": "open_financedb:rt_precious",
         }
     return raw_rows, quotes
@@ -761,6 +787,43 @@ def load_us_daily_quotes(symbols: list[str]) -> dict[str, dict]:
 
 
 def upsert_quote_row(conn, row: dict) -> None:
+    if quote_cache_has_as_of(conn):
+        conn.execute(
+            """
+            INSERT INTO quote_cache (
+                symbol, item_id, name, price, change, change_pct, market_cap,
+                day_high, day_low, high_52w, low_52w, as_of, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(symbol) DO UPDATE SET
+                name = COALESCE(excluded.name, quote_cache.name),
+                price = excluded.price,
+                change = excluded.change,
+                change_pct = excluded.change_pct,
+                market_cap = COALESCE(excluded.market_cap, quote_cache.market_cap),
+                day_high = excluded.day_high,
+                day_low = excluded.day_low,
+                high_52w = COALESCE(excluded.high_52w, quote_cache.high_52w),
+                low_52w = COALESCE(excluded.low_52w, quote_cache.low_52w),
+                as_of = COALESCE(excluded.as_of, quote_cache.as_of),
+                updated_at = excluded.updated_at
+            """,
+            (
+                row["symbol"],
+                row.get("item_id"),
+                row.get("name"),
+                _as_stored(row.get("price")),
+                _as_stored(row.get("change")),
+                _as_stored(row.get("change_pct")),
+                _num(row.get("market_cap")),
+                _as_stored(row.get("day_high")),
+                _as_stored(row.get("day_low")),
+                _as_stored(row.get("high_52w")),
+                _as_stored(row.get("low_52w")),
+                normalize_quote_as_of(row.get("as_of")) if row.get("as_of") else None,
+                row.get("updated_at") or now_iso(),
+            ),
+        )
+        return
     conn.execute(
         """
         INSERT INTO quote_cache (
@@ -1180,7 +1243,7 @@ async def _fetch_52w_open_daily(dataset_id: str, code: str, start: date, end: da
 
 
 async def _fetch_52w_uncached(symbol: str, kind: str):
-    end = date.today()
+    end = market_today(kind, symbol=symbol)
     start = end - timedelta(days=400)
     if kind == "us":
         if is_us_index_symbol(symbol):
@@ -1240,6 +1303,9 @@ def _row_from_quote(item: dict, quote: dict | None, high_52w, low_52w) -> dict:
     )
     if not _given(change_pct):
         change_pct = _change_text(price, prev)
+    raw_as_of = _first_given(
+        q, "as_of", "time", "source_time", "trade_time", "collected_at", "trade_date"
+    )
     return {
         "symbol": item["symbol"],
         "item_id": item.get("id"),
@@ -1252,6 +1318,7 @@ def _row_from_quote(item: dict, quote: dict | None, high_52w, low_52w) -> dict:
         "day_low": _as_stored(_first_given(q, "low", "day_low")),
         "high_52w": high_52w,
         "low_52w": low_52w,
+        "as_of": normalize_quote_as_of(raw_as_of) if raw_as_of else None,
         "updated_at": now_iso(),
     }
 

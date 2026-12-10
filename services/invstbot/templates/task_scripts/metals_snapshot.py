@@ -11,11 +11,14 @@ import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-_APP = Path(__file__).resolve().parents[2] / "app"
-if str(_APP) not in sys.path:
-    sys.path.insert(0, str(_APP))
+_ROOT = Path(__file__).resolve().parents[2]
+_APP = _ROOT / "app"
+for _path in (_ROOT, _APP):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 from _common import add_common_args, emit, load_params  # noqa: E402
+from app.market_time import BEIJING_TZ, normalize_quote_as_of  # noqa: E402
 from open_financedb import OpenFinanceDbClient, OpenFinanceDbError  # noqa: E402
 
 METALS = {"XAUUSD": ("伦敦金", "London Gold"), "XAGUSD": ("伦敦银", "London Silver")}
@@ -138,17 +141,21 @@ def snapshot(symbol):
             data[metal + "_change_percent"] = change
         else:
             notes.append(f"{metal}_change_percent 缺失，已省略")
-        stamp = " ".join(
-            part
-            for part in (str(row.get("date") or "").strip(), str(row.get("update_time") or "").strip())
-            if part
-        )
-        if stamp:
-            data[metal + "_as_of"] = stamp
-        if metal == ("xau" if symbol == "XAUUSD" else "xag") and _given(
-            row.get("source_time") or row.get("collected_at")
-        ):
-            data["as_of"] = row.get("source_time") or row.get("collected_at")
+        raw_utc = row.get("source_time") or row.get("collected_at")
+        if _given(raw_utc):
+            normalized_stamp = normalize_quote_as_of(raw_utc)
+        elif _given(row.get("update_time")):
+            normalized_stamp = normalize_quote_as_of(
+                row.get("update_time"),
+                naive_tz=BEIJING_TZ,
+                date_hint=row.get("date"),
+            )
+        else:
+            normalized_stamp = normalize_quote_as_of(row.get("date"))
+        if normalized_stamp:
+            data[metal + "_as_of"] = normalized_stamp
+            if metal == ("xau" if symbol == "XAUUSD" else "xag"):
+                data["as_of"] = normalized_stamp
     if "xau" in prices and "xag" in prices:
         data["gsr"] = _plain(_decimal(prices["xau"]) / _decimal(prices["xag"]))
     else:

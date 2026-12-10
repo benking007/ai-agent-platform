@@ -237,9 +237,17 @@ def _notify_watch(task: dict, node: dict, history_id: int, verdict: dict) -> dic
     if body is None:
         body = format_watch_message(task["name"], node["data"], verdict["detail"])
     data = verdict.get("data") if isinstance(verdict.get("data"), dict) else {}
+    from .market_time import BEIJING_TZ, format_beijing_display
+
+    raw_as_of = data.get("as_of") or data.get("xau_as_of") or data.get("xag_as_of")
+    display_as_of = (
+        format_beijing_display(raw_as_of, naive_tz=BEIJING_TZ) or raw_as_of
+        if raw_as_of
+        else None
+    )
     body = append_notification_footer(
         body,
-        as_of=data.get("as_of") or data.get("xau_as_of") or data.get("xag_as_of"),
+        as_of=display_as_of,
     )
     logger.info("workflow watch hit task_id=%s: %s", task["id"], verdict["reason"])
     # Resolve reachable notify channels, without invoking the LLM summarizer.

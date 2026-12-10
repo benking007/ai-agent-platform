@@ -7,6 +7,28 @@ from typing import Any
 
 _CN_TZ = timezone(timedelta(hours=8))
 
+try:
+    from ..market_time import (
+        BEIJING_TZ,
+        market_today,
+        normalize_quote_as_of,
+        session_day,
+    )
+except ImportError:
+    try:
+        from market_time import (  # type: ignore[import-not-found]
+            BEIJING_TZ,
+            market_today,
+            normalize_quote_as_of,
+            session_day,
+        )
+    except ImportError:
+        from app.market_time import (  # type: ignore[import-not-found]
+            BEIJING_TZ,
+            market_today,
+            normalize_quote_as_of,
+            session_day,
+        )
 from .errors import DataError
 from .fin_data_client import FinDataClient
 from .ifund_client import IfundClient
@@ -48,10 +70,13 @@ def _as_str(value: Any) -> str | None:
     return text or None
 
 
-def _norm_date(value: Any) -> str | None:
+def _norm_date(value: Any, *, market: str = "CN") -> str | None:
     text = _as_str(value)
     if not text:
         return None
+    day = session_day(text, market, naive_tz=BEIJING_TZ)
+    if day:
+        return day
     compact = text.replace("-", "")[:8]
     if len(compact) == 8 and compact.isdigit():
         return f"{compact[:4]}-{compact[4:6]}-{compact[6:8]}"
@@ -92,8 +117,8 @@ def _rows(payload: Any, *keys: str) -> list[dict[str, Any]]:
     return []
 
 
-def _date_window(days: int) -> tuple[str, str]:
-    end = datetime.now(_CN_TZ).date()
+def _date_window(days: int, *, market: str = "CN") -> tuple[str, str]:
+    end = market_today(market)
     start = end - timedelta(days=max(int(days * 1.8) + 14, days))
     return start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
 
@@ -143,7 +168,10 @@ def quote(
                     "low": row.get("low"),
                     "vol": row.get("vol"),
                     "amount": row.get("amount"),
-                    "source_time": row.get("source_time") or row.get("collected_at"),
+                    "source_time": normalize_quote_as_of(
+                        row.get("source_time") or row.get("collected_at"),
+                        naive_tz=BEIJING_TZ,
+                    ),
                     "source": payload.get("source") or f"open:{dataset_id}",
                 }
     if mkt in {"A", "CN"}:
@@ -188,7 +216,10 @@ def quote(
             "pre_close": item.get("pre_close"),
             "change": item.get("change"),
             "pct_chg": item.get("pct_chg", item.get("change_percent")),
-            "time": item.get("source_time") or item.get("time") or payload.get("fetched_at"),
+            "time": normalize_quote_as_of(
+                item.get("source_time") or item.get("time") or payload.get("fetched_at"),
+                naive_tz=BEIJING_TZ,
+            ),
             "source": payload.get("source") or "fin-data",
             "pending_finance_db": True,
         }
@@ -244,7 +275,7 @@ def kline(
     """
     http = _client(client)
     mkt = (market or "A").upper()
-    start, end = _date_window(int(days))
+    start, end = _date_window(int(days), market=mkt)
     limit = max(int(days), 1)
     if mkt not in {"HK", "US"}:
         from ..a_share_open import a_share_equity_open_code, fetch_daily_rows
@@ -641,7 +672,7 @@ def bond(*, client: FinDataClient | None = None) -> dict[str, Any]:
         except DataError as exc:
             errors.append(str(exc))
     if out["yield_us_10y"] is None:
-        start, end = _date_window(21)
+        start, end = _date_window(21, market="US")
         try:
             us = http.get(
                 "/api/v1/findata/rate/us-tycr",

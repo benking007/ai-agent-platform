@@ -53,14 +53,97 @@ export function detailQuestion(target, view, language) {
     : `请分析 ${name}${framework ? `，采用「${framework}」研究框架` : ''}。请核实数据来源和报告日期，区分事实与假设，并说明关键风险。`;
 }
 
+const BEIJING_TIMEZONE = 'Asia/Shanghai';
+const GLOBAL_METAL_CODES = new Set(['XAUUSD', 'XAGUSD', 'GC', 'HF_XAU', 'HF_XAG', 'HF_GC']);
+
+export function marketTimezone(market, type, symbol) {
+  const sym = String(symbol || '').trim().toUpperCase();
+  if (GLOBAL_METAL_CODES.has(sym)) return 'America/New_York';
+  const mkt = String(market || '').trim().toUpperCase();
+  if (mkt === 'US' || mkt === 'USA' || mkt === 'GLOBAL' || mkt === 'FX') return 'America/New_York';
+  if (mkt === 'HK' || mkt === 'HKG' || mkt === 'HKEX') return 'Asia/Hong_Kong';
+  const kind = String(type || '').trim().toLowerCase();
+  if (kind === 'us') return 'America/New_York';
+  if (kind === 'hk') return 'Asia/Hong_Kong';
+  return BEIJING_TIMEZONE;
+}
+
+export function inferEffectiveMarket(instrument, target) {
+  const explicit = String(instrument?.market || target?.market || '').trim().toUpperCase();
+  if (explicit) return explicit;
+  const sym = String(instrument?.symbol || target?.symbol || '').trim().toUpperCase();
+  if (GLOBAL_METAL_CODES.has(sym)) return 'GLOBAL';
+  const kind = String(target?.type || instrument?.type || '').trim().toLowerCase();
+  if (kind === 'us') return 'US';
+  if (kind === 'hk') return 'HK';
+  return 'CN';
+}
+
+function parseTimestampMs(value) {
+  const text = String(value || '').trim();
+  if (!text || /^\d{8}$/.test(text) || /^\d{4}-\d{2}-\d{2}$/.test(text)) return NaN;
+  if (/^\d{14}$/.test(text)) {
+    return Date.parse(`${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}T${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12, 14)}+08:00`);
+  }
+  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(text)) return NaN;
+  let normalized = text.includes('T') ? text : text.replace(' ', 'T');
+  if (/[zZ]$/.test(normalized)) {
+    normalized = `${normalized.slice(0, -1)}Z`;
+  } else if (/[+-]\d{4}$/.test(normalized)) {
+    normalized = `${normalized.slice(0, -2)}:${normalized.slice(-2)}`;
+  } else if (!/[+-]\d{2}:\d{2}$/.test(normalized)) {
+    // Naive timestamps default to Beijing time rather than browser local timezone.
+    normalized = `${normalized}+08:00`;
+  }
+  return Date.parse(normalized);
+}
+
+function beijingParts(ms) {
+  const parts = {};
+  for (const part of new Intl.DateTimeFormat('en-CA', {
+    timeZone: BEIJING_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(ms))) {
+    if (part.type !== 'literal') parts[part.type] = part.value;
+  }
+  return parts;
+}
+
 export function displayDate(value) {
   if (value == null || value === '') return '—';
   const text = String(value).trim();
   if (/^t+m$/i.test(text)) return 'TTM';
-  if (/^\d{14}$/.test(text)) return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)} ${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12, 14)}`;
   if (/^\d{8}$/.test(text)) return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`;
-  if (/^\d{4}-\d{2}-\d{2}[T ]/.test(text)) return text.replace('T', ' ');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const ms = parseTimestampMs(text);
+  if (Number.isFinite(ms)) {
+    const p = beijingParts(ms);
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+  }
   return text;
+}
+
+export function formatQuoteTime(value, { compact = false, market = '', language = 'zh' } = {}) {
+  if (value == null || value === '') return '—';
+  const text = String(value).trim();
+  if (/^\d{8}$/.test(text)) return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const ms = parseTimestampMs(text);
+  if (!Number.isFinite(ms)) return displayDate(text);
+  const p = beijingParts(ms);
+  if (compact) return `${p.month}-${p.day} ${p.hour}:${p.minute}`;
+  const full = `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+  const mkt = String(market || '').trim().toUpperCase();
+  if (mkt === 'US' || mkt === 'GLOBAL' || mkt === 'FX') {
+    return language === 'en' ? `${full} Beijing` : `${full} 北京时间`;
+  }
+  return full;
 }
 
 export function formatMetricStamp(item, language = 'zh') {
@@ -171,12 +254,11 @@ export function formatFact(key, value, language = 'zh') {
 export function sessionDate(stamp, market) {
   const text = String(stamp || '').trim();
   if (!text) return '';
-  if (/^\d{8}$/.test(text) || /^\d{4}-\d{2}-\d{2}$/.test(text)) return displayDate(text) === '—' ? '' : (/^\d{8}$/.test(text) ? `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}` : text);
-  let ms;
-  if (/^\d{14}$/.test(text)) ms = Date.parse(`${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}T${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12, 14)}+08:00`);
-  else ms = Date.parse(text.includes('T') ? text : text.replace(' ', 'T'));
+  if (/^\d{8}$/.test(text)) return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const ms = parseTimestampMs(text);
   if (!Number.isFinite(ms)) return '';
-  const zone = market === 'US' ? 'America/New_York' : 'Asia/Shanghai';
+  const zone = marketTimezone(market);
   return new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
 }
 

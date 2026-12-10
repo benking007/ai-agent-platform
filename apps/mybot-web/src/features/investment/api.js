@@ -44,7 +44,7 @@ export async function loadQuotes(groupId, signal, items = [], api = investmentAp
   const results = await Promise.allSettled([api.quotes(groupId, signal), api.funds(groupId, signal), ...metals.map(async (item) => {
     const value = await api.instrument('quote', item, signal);
     if (!value.quote?.available) throw new Error('Quote unavailable');
-    return { items: [{ id: item.id, price: value.quote.price, change_pct: value.quote.change_pct, updated_at: value.quote.as_of }] };
+    return { items: [{ id: item.id, price: value.quote.price, change_pct: value.quote.change_pct, as_of: value.quote.as_of, updated_at: value.quote.as_of }] };
   })]);
   const rows = results.flatMap((result, index) => {
     if (result.status !== 'fulfilled') return [];

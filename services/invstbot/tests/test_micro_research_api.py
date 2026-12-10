@@ -518,7 +518,7 @@ class PublicDataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(shown["quote"]["price"], 123.4)
         self.assertEqual(shown["quote"]["name"], "腾讯控股")
         self.assertEqual(shown["quote"]["delay_minutes"], 15)
-        self.assertEqual(shown["quote"]["as_of"], "2026-11-04 10:00:00")
+        self.assertEqual(shown["quote"]["as_of"], "2026-11-04T10:00:00+08:00")
         self.assertNotIn("source", json.dumps(shown))
 
     async def test_basic_projection_has_only_public_modules_and_no_provider(self):

@@ -6,10 +6,14 @@ import {
   computeTabSummary,
   deriveSavePayload,
   estimatedGoldMarketValue,
+  formatBeijingClock,
   holdingOpenDate,
   impliedCostPrice,
   latestQuoteTime,
+  marketTimezoneForHolding,
+  marketYmd,
   matchSearchItem,
+  parseQuoteTimeMs,
   shanghaiYmd,
   toNumber,
 } from './positionsCalc.js';
@@ -689,5 +693,31 @@ describe('positionsCalc §9', () => {
     assert.equal(bothFilled.payload.quantity, '10');
     assert.equal(bothFilled.payload.cost_price, '750');
     assert.equal(bothFilled.payload.cost_amount, undefined);
+  });
+
+  it('formats UTC Z quote clocks in Beijing time instead of slicing raw UTC HH:MM:SS', () => {
+    assert.equal(formatBeijingClock('2026-12-10T05:23:39.500823Z'), '13:23:39');
+    assert.equal(formatBeijingClock('2026-12-09T20:59:59.000000Z'), '04:59:59');
+    assert.equal(formatBeijingClock('2026-12-09 15:00:00'), '15:00:00');
+    assert.equal(formatBeijingClock('2026-12-09'), '');
+  });
+
+  it('compares heterogeneous quote timestamps by epoch ms rather than lexicographical strings', () => {
+    // 06:00:00Z (= 14:00:00+08:00) 比 13:30:00+08:00 晚，字典序比较会错判为更早
+    const winner = latestQuoteTime({
+      'stock:000426': { quote_time: '2026-12-10T13:30:00+08:00' },
+      'stock:600519': { quote_time: '2026-12-10T06:00:00.000000Z' },
+    });
+    assert.equal(winner, '2026-12-10T06:00:00.000000Z');
+    assert.ok(parseQuoteTimeMs('2026-12-10T06:00:00.000000Z') > parseQuoteTimeMs('2026-12-10T13:30:00+08:00'));
+  });
+
+  it('uses America/New_York date for US holdings open-day detection across Beijing midnight', () => {
+    // UTC 2026-12-09 20:00 = 北京 2026-12-10 04:00 = 纽约 2026-12-09 15:00 (EST)
+    const usHolding = { asset_type: 'stock', market: 'US', symbol: 'AAPL', created_at: '2026-12-09T20:00:00Z' };
+    assert.equal(marketTimezoneForHolding(usHolding), 'America/New_York');
+    assert.equal(holdingOpenDate(usHolding), '2026-12-09');
+    assert.equal(marketYmd(usHolding, new Date('2026-12-09T20:30:00Z')), '2026-12-09');
+    assert.equal(marketYmd({ market: 'CN' }, new Date('2026-12-09T20:30:00Z')), '2026-12-10');
   });
 });

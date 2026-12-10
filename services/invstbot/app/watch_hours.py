@@ -1,4 +1,4 @@
-"""Watch trading sessions in Shanghai time; US hours intentionally fixed."""
+"""Watch trading sessions locked to each market's exchange timezone."""
 
 from __future__ import annotations
 
@@ -6,19 +6,19 @@ import logging
 import threading
 import time
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from templates.task_scripts._common import normalize_security
 
+from .market_time import BEIJING_TZ, HONG_KONG_TZ, NEW_YORK_TZ
 from .open_financedb import OpenFinanceDbClient, OpenFinanceDbError
 
 logger = logging.getLogger(__name__)
-SHANGHAI = ZoneInfo("Asia/Shanghai")
+SHANGHAI = BEIJING_TZ
 SESSIONS = {
-    "GLOBAL": "全球金属 周一06:00-周六06:00（北京时间，不含结束时刻）",
-    "A": "A 股 09:30-11:30 / 13:00-15:00",
-    "HK": "港股 09:30-12:00 / 13:00-16:00",
-    "US": "美股 21:30-次日04:00",
+    "GLOBAL": "全球金属 周日18:00-周五18:00（美东时间，含夏冬令时）",
+    "A": "A 股 09:30-11:30 / 13:00-15:00（北京时间）",
+    "HK": "港股 09:30-12:00 / 13:00-16:00（香港时间）",
+    "US": "美股 09:30-16:00（美东时间，含夏冬令时）",
 }
 _calendar_cache: dict[tuple[str, str], tuple[bool, float]] = {}
 _calendar_lock = threading.Lock()
@@ -26,7 +26,7 @@ _CALENDARS = {"A": "trade_cal", "HK": "hk_tradecal", "US": "us_tradecal"}
 
 
 def infer_market(params: dict) -> str:
-    if str(params.get("symbol") or "").strip().upper() in {"XAUUSD", "XAGUSD"}:
+    if str(params.get("symbol") or "").strip().upper() in {"XAUUSD", "XAGUSD", "GC"}:
         return "GLOBAL"
     explicit = str(params.get("market") or "").strip().upper()
     if explicit in SESSIONS:
@@ -82,23 +82,49 @@ def is_trading_day(market: str, day, *, today) -> bool:
 
 
 def watch_session(params: dict, *, now: datetime | None = None) -> tuple[bool, str]:
-    now = (now or datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    current = now or datetime.now(SHANGHAI)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=SHANGHAI)
     market = infer_market(params)
-    hour = now.hour * 60 + now.minute + now.second / 60 + now.microsecond / 60000000
-    day = now.date()
     if market == "GLOBAL":
-        # Product scheduling convention, not an exchange holiday calendar.
-        # Continuous [Monday 06:00, Saturday 06:00), without daily breaks.
-        week_minute = now.weekday() * 1440 + hour
-        return 360 <= week_minute < 5 * 1440 + 360, (
+        # Continuous COMEX/CME electronic session in America/New_York with DST:
+        # [Sunday 18:00 ET, Friday 18:00 ET).
+        et_now = current.astimezone(NEW_YORK_TZ)
+        et_minute = (
+            et_now.hour * 60
+            + et_now.minute
+            + et_now.second / 60
+            + et_now.microsecond / 60000000
+        )
+        sunday_idx = (et_now.weekday() + 1) % 7
+        week_minute = sunday_idx * 1440 + et_minute
+        return 18 * 60 <= week_minute < 5 * 1440 + 18 * 60, (
             f"非交易时段，已跳过（{SESSIONS[market]}）"
         )
     if market == "US":
-        in_session = hour >= 21 * 60 + 30 or hour <= 4 * 60
-        if hour <= 4 * 60:
-            day -= timedelta(days=1)
+        local = current.astimezone(NEW_YORK_TZ)
+        minute_of_day = (
+            local.hour * 60
+            + local.minute
+            + local.second / 60
+            + local.microsecond / 60000000
+        )
+        in_session = 9 * 60 + 30 <= minute_of_day <= 16 * 60
+        day = local.date()
     else:
+        zone = HONG_KONG_TZ if market == "HK" else BEIJING_TZ
+        local = current.astimezone(zone)
+        minute_of_day = (
+            local.hour * 60
+            + local.minute
+            + local.second / 60
+            + local.microsecond / 60000000
+        )
         morning_end, afternoon_end = (690, 900) if market == "A" else (720, 960)
-        in_session = 570 <= hour <= morning_end or 780 <= hour <= afternoon_end
-    allowed = in_session and is_trading_day(market, day, today=now.date())
+        in_session = (
+            570 <= minute_of_day <= morning_end
+            or 780 <= minute_of_day <= afternoon_end
+        )
+        day = local.date()
+    allowed = in_session and is_trading_day(market, day, today=day)
     return allowed, f"非交易时段，已跳过（{SESSIONS[market]}）"

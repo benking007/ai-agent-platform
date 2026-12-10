@@ -234,6 +234,7 @@ CREATE TABLE IF NOT EXISTS quote_cache (
     day_low    DOUBLE NULL,
     high_52w   DOUBLE NULL,
     low_52w    DOUBLE NULL,
+    as_of      VARCHAR(64) NULL,
     updated_at {TS_NULL},
     PRIMARY KEY (symbol),
     KEY idx_quote_cache_item (item_id)

@@ -31,6 +31,7 @@ from .fund_estimate import (
 )
 from .fund_nav import _fund_code, fetch_live_nav_snapshots
 from .llm import chat_completion
+from .market_time import BEIJING_TZ, format_beijing_iso, normalize_quote_as_of, parse_market_ts
 from .model_routing import resolve_model_route
 from .quotes import fetch_realtime_map, to_quote_symbol
 from .uploads import classify_upload, resolve_upload_path, save_bytes
@@ -148,7 +149,7 @@ def _number_string(value: Any) -> str | None:
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return format_beijing_iso(datetime.now(timezone.utc)) or datetime.now(timezone.utc).isoformat()
 
 
 async def _fetch_fx_payload() -> dict:
@@ -184,35 +185,51 @@ def _parse_fx_payload(payload: dict) -> dict:
             "source": "unavailable",
         }
     quote_times = [
-        str(row.get("time") or row.get("quote_time") or "").strip()
+        normalize_quote_as_of(
+            str(row.get("source_time") or row.get("time") or row.get("quote_time") or "").strip(),
+            naive_tz=BEIJING_TZ,
+        )
         for row in (usd_row, hkd_row)
     ]
     quote_times = [value for value in quote_times if value]
+    latest_ts = None
+    if quote_times:
+        latest_ts = max(
+            quote_times,
+            key=lambda item: (
+                parse_market_ts(item, naive_tz=BEIJING_TZ)
+                or datetime.min.replace(tzinfo=timezone.utc)
+            ),
+        )
+    fallback_ts = normalize_quote_as_of(payload.get("fetched_at")) if payload.get("fetched_at") else None
     return {
         "USDCNY": usd,
         "HKDCNY": hkd,
-        "ts": max(quote_times)
-        if quote_times
-        else str(payload.get("fetched_at") or _utc_now_iso()),
+        "ts": latest_ts or fallback_ts or _utc_now_iso(),
         "source": str(payload.get("source") or "qt.gtimg.cn"),
     }
 
 
 def _gold_quote_time(row: dict, payload: dict) -> str | None:
-    date = str(row.get("date") or "").strip()
+    utc_stamp = row.get("source_time") or row.get("collected_at")
+    if utc_stamp:
+        return normalize_quote_as_of(utc_stamp, naive_tz=timezone.utc)
+    date_str = str(row.get("date") or "").strip()
     time_part = str(row.get("update_time") or row.get("time") or "").strip()
-    if date and time_part:
-        return f"{date} {time_part}"
+    if date_str and time_part:
+        return normalize_quote_as_of(
+            time_part, naive_tz=BEIJING_TZ, date_hint=date_str
+        )
     if time_part:
-        return time_part
-    if date:
-        return date
+        return normalize_quote_as_of(time_part, naive_tz=BEIJING_TZ)
+    if date_str:
+        return normalize_quote_as_of(date_str)
     stamp = (
         payload.get("timestamp")
         or payload.get("fetched_at")
         or payload.get("quote_time")
     )
-    return str(stamp).strip() if stamp else None
+    return normalize_quote_as_of(stamp, naive_tz=timezone.utc) if stamp else None
 
 
 _TRUSTED_LAST_CLOSE = frozenset({"source_value", "jin.js_overlay"})
@@ -601,7 +618,7 @@ async def list_holding_quotes(
         quote = quote_map.get(quote_key)
         if quote is None:
             continue
-        quote_time = quote.get("time") or quote.get("quote_time") or None
+        quote_time = quote.get("as_of") or quote.get("time") or quote.get("quote_time") or None
         items[holding["symbol"]] = {
             "price": _number_string(
                 quote.get("last")
@@ -614,7 +631,7 @@ async def list_holding_quotes(
                 if quote.get("change_percent") is not None
                 else quote.get("change_pct")
             ),
-            "quote_time": str(quote_time) if quote_time else None,
+            "quote_time": normalize_quote_as_of(quote_time, naive_tz=timezone.utc) if quote_time else None,
             "source": str(quote.get("source") or "qt.gtimg.cn"),
         }
 
@@ -663,7 +680,11 @@ async def list_holding_quotes(
                     est = {}
                 item["estimate_nav"] = est.get("est_nav")
                 item["estimate_change_pct"] = est.get("est_change_pct")
-                item["estimate_time"] = est.get("est_time")
+                item["estimate_time"] = (
+                    normalize_quote_as_of(est.get("est_time"), naive_tz=BEIJING_TZ)
+                    if est.get("est_time")
+                    else None
+                )
                 item["estimate_disclaimer"] = est.get("disclaimer")
                 items[symbol] = item
             except Exception as exc:  # noqa: BLE001 - 单基金失败缺省
@@ -715,7 +736,11 @@ async def list_holding_quotes(
                 "price": quote.get("price"),
                 "prev_close": quote.get("prev_close"),
                 "change_pct": quote.get("change_pct"),
-                "quote_time": quote.get("quote_time"),
+                "quote_time": (
+                    normalize_quote_as_of(quote.get("quote_time"), naive_tz=BEIJING_TZ)
+                    if quote.get("quote_time")
+                    else None
+                ),
                 "source": str(quote.get("source") or ""),
             }
         except Exception as exc:  # noqa: BLE001 - 单只黄金失败缺省
@@ -773,7 +798,8 @@ async def get_gold_price(
         fetched = None
     if not isinstance(fetched, dict):
         return {"price": None, "ts": None, "source": None}
-    ts = str(fetched.get("quote_time") or fetched.get("ts") or "").strip()
+    raw_ts = fetched.get("quote_time") or fetched.get("ts")
+    ts = normalize_quote_as_of(raw_ts, naive_tz=BEIJING_TZ) if raw_ts else None
     source = str(fetched.get("source") or "").strip()
     return {
         "price": _number_string(fetched.get("price")),

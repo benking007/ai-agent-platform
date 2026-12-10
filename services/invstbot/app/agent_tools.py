@@ -907,20 +907,26 @@ def _index_rt(raw: str) -> str:
     return identity.output("realtime")
 
 
-def _ymd_window(days: int = 40) -> tuple[str, str]:
-    end = date.today()
+def _ymd_window(days: int = 40, *, market: str = "CN") -> tuple[str, str]:
+    from .market_time import market_today
+
+    end = market_today(market)
     start = end - timedelta(days=days)
     return start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
 
 
-def _iso_window(days: int = 30) -> tuple[str, str]:
-    end = date.today()
+def _iso_window(days: int = 30, *, market: str = "CN") -> tuple[str, str]:
+    from .market_time import market_today
+
+    end = market_today(market)
     start = end - timedelta(days=days)
     return start.isoformat(), end.isoformat()
 
 
-def _month_window(months: int = 14) -> tuple[str, str]:
-    end = date.today()
+def _month_window(months: int = 14, *, market: str = "CN") -> tuple[str, str]:
+    from .market_time import market_today
+
+    end = market_today(market)
     start = (end.replace(day=1) - timedelta(days=months * 31)).replace(day=1)
     return start.strftime("%Y%m"), end.strftime("%Y%m")
 
@@ -2730,20 +2736,35 @@ def _myfunds_parse_symbols(raw: Any) -> tuple[list[str] | None, str | None]:
     return out, None
 
 
-def _myfunds_today_ymd() -> str:
-    return datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+def _myfunds_holding_market(holding: dict[str, Any]) -> str:
+    from .market_time import normalize_market_code
+
+    return normalize_market_code(
+        holding.get("market"),
+        asset_kind=holding.get("asset_type"),
+        symbol=holding.get("symbol"),
+    )
+
+
+def _myfunds_today_ymd(market: str = "CN") -> str:
+    from .market_time import market_today
+
+    return market_today(market).isoformat()
 
 
 def _myfunds_open_date(holding: dict[str, Any]) -> str | None:
+    from .market_time import market_timezone
+
     buy_date = str(holding.get("buy_date") or "").strip()
     if buy_date:
         return buy_date[:10]
     created_at = str(holding.get("created_at") or "").strip()
     if not created_at:
         return None
+    market = _myfunds_holding_market(holding)
     parsed = parse_timestamp(created_at, naive_timezone="UTC")
     if parsed is not None:
-        return parsed.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
+        return parsed.astimezone(market_timezone(market)).date().isoformat()
     if len(created_at) >= 10 and created_at[4] == "-" and created_at[7] == "-":
         return created_at[:10]
     return None
@@ -2753,7 +2774,8 @@ def _myfunds_today_baseline(
     holding: dict[str, Any], prev_close: float | None
 ) -> float | None:
     """与 positionsCalc.js todayPnlBaseline 一致：建仓当日用成本，过夜用昨收/昨净值。"""
-    if _myfunds_open_date(holding) == _myfunds_today_ymd():
+    market = _myfunds_holding_market(holding)
+    if _myfunds_open_date(holding) == _myfunds_today_ymd(market):
         cost_price = _myfunds_num(holding.get("cost_price"))
         if cost_price is not None:
             return cost_price
